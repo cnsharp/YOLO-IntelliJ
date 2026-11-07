@@ -8,6 +8,7 @@ import com.cnsharp.yolo.settings.*
 import com.cnsharp.yolo.terminal.AgentIcons
 import com.cnsharp.yolo.terminal.AgentLaunchRequest
 import com.cnsharp.yolo.terminal.AgentTerminalLauncherFactory
+import com.cnsharp.yolo.terminal.FileDropSupport
 import com.cnsharp.yolo.terminal.TerminalLauncherHost
 import com.cnsharp.yolo.terminal.YoloJediTermWidget
 import com.cnsharp.yolo.util.baseName
@@ -227,8 +228,10 @@ private class YoloPanel(
     /** One open terminal: its rendered component, an optional JediTerm widget, teardown, and its tab. */
     private data class Session(
         val component: JComponent,
-        /** Non-null only for JediTerm sessions (HiDPI reinitialisation + Ctrl+C targeting). */
+        /** Non-null only for JediTerm sessions (HiDPI reinitialisation; key events are forwarded to it). */
         val widget: YoloJediTermWidget?,
+        /** Delivers user input to the process (TTY connector write or TerminalView.sendText). */
+        val sendText: (String) -> Unit,
         val close: () -> Unit,
         val row: AgentRow,
         val tabComp: JComponent,
@@ -295,6 +298,12 @@ private class YoloPanel(
             val spec = terminalKeySpecs.firstOrNull { it.modifiersEx == mods && it.keyCode == e.keyCode }
                 ?: return false
 
+            // Only the JediTerm widget needs manual interception: it is a plain Swing component that
+            // IDEA's action system does not recognise as a terminal, so Ctrl+C would trigger global
+            // Copy. The Reworked Terminal (libghostty) is IDEA's own Editor-based view — it handles
+            // these shortcuts through SendShortcutToTerminalActionPromoter and the Kitty keyboard
+            // protocol. Consuming the KeyEvent here (and injecting a raw ETX via sendText) breaks
+            // that chain and leaves the session unresponsive, so let the event through for it.
             val panel = activeWidget()?.getTerminalPanel() ?: return false
             val focus = KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner ?: return false
             if (!SwingUtilities.isDescendingFrom(focus, panel)) return false
@@ -666,6 +675,7 @@ private class YoloPanel(
             component = widget,
             focusable = widget.getTerminalPanel(),
             widget = widget,
+            sendText = { text -> widget.ttyConnector?.write(text) },
             close = {
                 runCatching { widget.close() }
                 runCatching { process.destroyForcibly() }
@@ -674,14 +684,15 @@ private class YoloPanel(
         )
     }
 
-    /** Reworked Terminal (libghostty) hands back its view component and a callback closing its tab. */
+    /** Reworked Terminal (libghostty) hands back its view component, input sink and tab teardown. */
     override fun onReworkedSession(
         component: JComponent,
         focusable: JComponent?,
+        sendText: (String) -> Unit,
         close: () -> Unit,
         row: AgentRow
     ) {
-        addTerminalSession(component, focusable, null, close, row)
+        addTerminalSession(component, focusable, null, sendText, close, row)
     }
 
     /**
@@ -693,6 +704,7 @@ private class YoloPanel(
         component: JComponent,
         focusable: JComponent?,
         widget: YoloJediTermWidget?,
+        sendText: (String) -> Unit,
         close: () -> Unit,
         row: AgentRow
     ) {
@@ -700,12 +712,14 @@ private class YoloPanel(
         contentArea.add(component, cardKey)
         val tabComp = buildTabComponent(row, component)
         tabBar.add(tabComp)
-        sessions.add(Session(component, widget, close, row, tabComp, cardKey))
+        sessions.add(Session(component, widget, sendText, close, row, tabComp, cardKey))
         selectedIndex = sessions.lastIndex
         cardLayout.show(contentArea, cardKey)
         updateTabSelection()
         updateTabDropdownVisibility()
 
+        // Same drop handling for both engines; only the input sink differs.
+        FileDropSupport.install(component, sendText)
         tabBarScroll.revalidate()
         tabBarScroll.repaint()
         contentArea.revalidate()
@@ -784,24 +798,22 @@ private class YoloPanel(
             // Pin an explicit, theme-aware foreground so the name is always readable regardless of LaF.
             foreground = UIUtil.getLabelForeground()
         }
-        val closeBtn = JButton("✕").apply {
-            isBorderPainted = false
-            isContentAreaFilled = false
-            isFocusable = false
-            // Drop the default JButton margin so the ✕ glyph sits flush to the tab's right edge
-            // instead of leaving a few px of internal padding on its right.
-            margin = JBUI.emptyInsets()
-            // Right-align the glyph within the button so it hugs the tab's right edge (border inset 0).
-            horizontalAlignment = SwingConstants.RIGHT
+        // A display-only ✕ glyph (a JLabel, NOT a JButton). A JLabel's bounds are exactly its text, so it
+        // carries no L&F button padding — the clickable close area is just the ✕. The close is handled by a
+        // listener on the label itself, whose event source is the label, so the title-to-✕ gap (a different
+        // component) can never trigger a close.
+        val closeLabel = JBLabel("✕").apply {
             foreground = UIUtil.getLabelForeground()
             toolTipText = message("panel.closeTab")
             font = JBUI.Fonts.smallFont()
-            addActionListener {
-                // Look the session up by component at click time: indices shift when an earlier tab
-                // is closed, but the component reference is stable, so we always find the right tab.
-                val i = sessions.indexOfFirst { it.component == component }
-                if (i >= 0 && confirmCloseTab()) closeSession(i)
-            }
+            addMouseListener(object : java.awt.event.MouseAdapter() {
+                override fun mouseClicked(e: java.awt.event.MouseEvent) {
+                    // Look the session up by component at click time: indices shift when an earlier tab is
+                    // closed, but the component reference is stable, so we always find the right tab.
+                    val i = sessions.indexOfFirst { it.component == component }
+                    if (i >= 0 && confirmCloseTab()) closeSession(i)
+                }
+            })
         }
         val tab = TabHeader().apply {
             // Paint an explicit, theme-aware background — unlike a Swing JTabbedPane tab component, this
@@ -812,16 +824,15 @@ private class YoloPanel(
             // default FlowLayout would center and wrap the close (✕) to a second line for long names.
             layout = BorderLayout(0, 0)
             // Padding doubles as the gap between adjacent tabs (BoxLayout adds none of its own).
-            // Right inset is 0 so the flush ✕ (margin removed above) hugs the tab's right edge.
-            border = JBUI.Borders.empty(2, JBUI.scale(4), 2, 0)
+            // A small right inset pulls the ✕ a few px in from the tab's right edge so it isn't flush.
+            border = JBUI.Borders.empty(2, JBUI.scale(4), 2, JBUI.scale(5))
             // Name pinned to the left, close (✕) pinned to the right edge of the tab so it stays
             // right-aligned regardless of how long the agent name is.
             add(nameLabel, BorderLayout.WEST)
-            add(closeBtn, BorderLayout.EAST)
-            // Clicking the tab body (anywhere but the close button) selects this session.
+            add(closeLabel, BorderLayout.EAST)
+            // Clicking the tab body (anywhere but the ✕, which carries its own close listener) selects it.
             addMouseListener(object : java.awt.event.MouseAdapter() {
                 override fun mouseClicked(e: java.awt.event.MouseEvent) {
-                    if (closeBtn.bounds.contains(e.point)) return
                     selectByComponent(component)
                 }
             })
@@ -830,7 +841,7 @@ private class YoloPanel(
         // width the close button hugs the name instead of sitting at the tab's right edge. Pin a minimum
         // tab width (growing for long names so they never clip) and cap the maximum so BoxLayout can't
         // stretch the tab to fill the strip. The name stays left and the ✕ is pushed to the right edge.
-        val contentW = nameLabel.preferredSize.width + JBUI.scale(8) + closeBtn.preferredSize.width
+        val contentW = nameLabel.preferredSize.width + JBUI.scale(8) + closeLabel.preferredSize.width
         val tabW = contentW.coerceAtLeast(JBUI.scale(160))
         tab.minimumSize = Dimension(tabW, tab.minimumSize.height)
         tab.preferredSize = Dimension(tabW, tab.preferredSize.height)

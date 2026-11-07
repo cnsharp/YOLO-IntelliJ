@@ -99,7 +99,11 @@ internal class LibGhosttyTerminalLauncher(
                     runCatching { manager.call(managerClass, "closeTab", tab) }
                 }
             }
-            host.onReworkedSession(component, focusable, close, request.row)
+            // TerminalView.sendText delivers text as user input — used by file drop. Key shortcuts
+            // (Ctrl+C / Esc / ...) are NOT routed here: IDEA's own action promoter + Kitty keyboard
+            // encoding handle them, and injecting raw bytes would bypass that chain.
+            val sendText: (String) -> Unit = { text -> view.call(viewClass, "sendText", text) }
+            host.onReworkedSession(component, focusable, sendText, close, request.row)
         }
 
         result.onFailure {

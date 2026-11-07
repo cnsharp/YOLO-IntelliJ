@@ -34,6 +34,7 @@ internal interface TerminalLauncherHost {
     fun onReworkedSession(
         component: JComponent,
         focusable: JComponent?,
+        sendText: (String) -> Unit,
         close: () -> Unit,
         row: AgentRow
     )

@@ -16,7 +16,6 @@ import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.editor.colors.EditorColorsManager
 import com.intellij.openapi.project.DumbService
-import com.intellij.openapi.vfs.VirtualFile
 import com.jediterm.core.util.TermSize
 import com.jediterm.terminal.ProcessTtyConnector
 import com.jediterm.terminal.TerminalColor
@@ -27,18 +26,15 @@ import com.pty4j.PtyProcess
 import com.pty4j.PtyProcessBuilder
 import com.pty4j.WinSize
 import java.awt.Font
-import java.awt.datatransfer.DataFlavor
-import java.awt.datatransfer.Transferable
-import java.io.File
 import java.nio.charset.StandardCharsets
 import javax.swing.SwingUtilities
-import javax.swing.TransferHandler
 
 /**
  * The in-panel terminal engine: a PTY4J process feeding a [YoloJediTermWidget] (JediTerm, IDEA's
  * "Classic" emulator). This is the original implementation and the fallback on every IDE — 2023.3+
- * compatible, built only on public JediTerm/PTY4J + IntelliJ APIs, and the only engine that supports
- * our hyperlink filters, file drop and the panel's own tab strip.
+ * compatible, built only on public JediTerm/PTY4J + IntelliJ APIs. On the libghostty path the same
+ * file-drop, key interception and (via the platform console filter pipeline) hyperlink features are
+ * provided by the panel and `YoloConsoleFilterProvider` instead.
  *
  * The widget is handed back to [host] so the panel can attach it to its card/tab container; the
  * engine itself owns nothing in the panel's UI.
@@ -117,7 +113,7 @@ internal class JediTermTerminalLauncher(
                         // http(s):// URLs → system browser (does not hide the pane).
                         widget.addHyperlinkFilter(InputAwareLinkFilter(UrlLinkFilter(), typedInput))
                         widget.setTtyConnector(connector)
-                        installFileDrop(widget)
+                        // File drop is installed centrally by the panel for both engines.
                         // Warm the project-type cache off the terminal thread so the first streamed line
                         // doesn't stall while the snapshot is built.
                         if (!DumbService.isDumb(project)) {
@@ -144,80 +140,6 @@ internal class JediTermTerminalLauncher(
         }
     }
 
-    /**
-     * Enables dragging files (from the OS file manager or the IDE's Project view) onto the terminal: their
-     * paths are typed into the agent's input line. The path string is fed straight to the PTY through the
-     * terminal's TTY connector — the exact same path every keystroke takes — so the agent sees precisely
-     * what a user would have typed. Any pre-existing [TransferHandler] (e.g. JediTerm's paste) is preserved
-     * by delegating non-file flavors to it. The write is pushed to a pooled thread so a stalled stdin pipe
-     * can never block the UI thread.
-     */
-    private fun installFileDrop(widget: YoloJediTermWidget) {
-        val delegate = widget.transferHandler
-        widget.transferHandler = object : TransferHandler() {
-            override fun canImport(support: TransferHandler.TransferSupport): Boolean =
-                support.isDataFlavorSupported(DataFlavor.javaFileListFlavor) ||
-                    virtualFileFlavor(support.transferable) != null ||
-                    (delegate?.canImport(support) ?: false)
-
-            override fun importData(support: TransferHandler.TransferSupport): Boolean {
-                if (support.isDataFlavorSupported(DataFlavor.javaFileListFlavor) ||
-                    virtualFileFlavor(support.transferable) != null
-                ) {
-                    val text = extractDroppedPaths(support.transferable)
-                        .takeIf { it.isNotEmpty() }
-                        ?.joinToString(" ") { quotePath(it) }
-                    if (text != null) {
-                        val connector = widget.ttyConnector
-                        ApplicationManager.getApplication().executeOnPooledThread {
-                            runCatching { connector?.write(text) }
-                                .onFailure { LOG.warn("${Yolo.NAME}: failed to insert dropped file path", it) }
-                        }
-                    }
-                    return true
-                }
-                return delegate?.importData(support) ?: false
-            }
-        }
-    }
-
-    /**
-     * The IDE's Project-view drag advertises a `VirtualFile` (array) flavor. Its holder class
-     * (`com.intellij.ide.DataFlavors`) is not on the plugin's compile classpath, so we match the flavor by
-     * its representation class instead of referencing the constant.
-     */
-    private fun virtualFileFlavor(transferable: Transferable): DataFlavor? =
-        transferable.transferDataFlavors.firstOrNull { flavor ->
-            val rc = runCatching { flavor.representationClass }.getOrNull()
-            rc == VirtualFile::class.java || rc == Array<VirtualFile>::class.java
-        }
-
-    /** Pull file paths from a drop, accepting both OS file drags and IDE-internal VirtualFile drags. */
-    private fun extractDroppedPaths(transferable: Transferable): List<String> {
-        runCatching {
-            (transferable.getTransferData(DataFlavor.javaFileListFlavor) as? List<*>)
-                ?.filterIsInstance<File>()?.map { it.absolutePath }
-        }.getOrNull()?.let { if (it.isNotEmpty()) return it }
-
-        virtualFileFlavor(transferable)?.let { flavor ->
-            runCatching { transferable.getTransferData(flavor) }
-                .getOrNull()
-                ?.let { data ->
-                    val paths = when (data) {
-                        is Array<*> -> data.filterIsInstance<VirtualFile>().map { it.path }
-                        is List<*> -> data.filterIsInstance<VirtualFile>().map { it.path }
-                        else -> emptyList()
-                    }
-                    if (paths.isNotEmpty()) return paths
-                }
-        }
-
-        return emptyList()
-    }
-
-    /** Quote a path that contains whitespace so the agent's input treats it as one argument. */
-    private fun quotePath(path: String): String =
-        if (path.any { it.isWhitespace() }) "\"$path\"" else path
 }
 
 /**

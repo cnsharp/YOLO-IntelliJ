@@ -67,6 +67,10 @@
                     icon="/icons/skipY.svg"
                     doNotActivateOnStart="true"
                     factoryClass="com.cnsharp.yolo.panel.YoloToolWindowFactory"/>
+        <!-- Reworked Terminal (libghostty) renders as an Editor, so JediTerm's HyperlinkFilter does
+             not apply to it. Feed the same YOLO patterns through the platform's console filter
+             pipeline instead. This EP is global: links also work in Run/Debug consoles. -->
+        <consoleFilterProvider implementation="com.cnsharp.yolo.panel.YoloConsoleFilterProvider"/>
         <!-- Opens the "Manage Agents" page as a tab in the MAIN EDITOR AREA (not the tool window), mirroring
              the VSCode Agent Manager. accept() matches only the synthetic ManageAgentsVirtualFile. -->
         <fileEditorProvider implementation="com.cnsharp.yolo.panel.ManageAgentsEditorProvider"/>
