@@ -70,8 +70,16 @@ class AgentExtenderSettings : PersistentStateComponent<AgentExtenderSettings.Sta
      *  Note: spawns processes, so the caller must ensure this runs on a background thread.
      */
     fun syncInstalledAgents() {
+        // One batched probe for all registry agents (see AgentDetector.canExecuteAll). Probing one by
+        // one spawned a login shell per agent and took ~47s, leaving the installed-agents cache empty
+        // for most of the startup — which made the YOLO dropdown show nothing.
+        val detected = AgentDetector.canExecuteAll(AgentRegistry.agents.map { it.command })
+        var cacheChanged = false
         for (def in AgentRegistry.agents) {
-            if (!AgentDetector.canExecute(def.command)) continue
+            if (def.command.trim().lowercase() !in detected) continue
+            // Seed the cache here as well, so the dropdown can render the installed set immediately on
+            // open instead of waiting for the panel's own background rescan to finish.
+            if (InstalledAgents.markInstalled(def.command)) cacheChanged = true
             if (currentState.permissionRules.none { it.agentId == def.command }) {
                 currentState.permissionRules.add(PermissionRule(def.command, def.skipFlag))
             }
@@ -80,6 +88,9 @@ class AgentExtenderSettings : PersistentStateComponent<AgentExtenderSettings.Sta
                     CustomTool(id = def.id, displayName = def.displayName, command = def.command)
                 )
             }
+        }
+        if (cacheChanged) {
+            ApplicationManager.getApplication().invokeLater { fireDropdownRefresh() }
         }
     }
 

@@ -2,12 +2,13 @@ package com.cnsharp.yolo.panel
 
 import com.cnsharp.yolo.Yolo
 import com.cnsharp.yolo.YoloBundle.message
-import com.cnsharp.yolo.YoloConstants
 import com.cnsharp.yolo.launcher.ResumeAction
 import com.cnsharp.yolo.launcher.SkipPermissionsAction
 import com.cnsharp.yolo.settings.*
 import com.cnsharp.yolo.terminal.AgentIcons
-import com.cnsharp.yolo.terminal.YoloColorPalette
+import com.cnsharp.yolo.terminal.AgentLaunchRequest
+import com.cnsharp.yolo.terminal.AgentTerminalLauncherFactory
+import com.cnsharp.yolo.terminal.TerminalLauncherHost
 import com.cnsharp.yolo.terminal.YoloJediTermWidget
 import com.cnsharp.yolo.util.baseName
 import com.intellij.icons.AllIcons
@@ -17,8 +18,6 @@ import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.actionSystem.DefaultActionGroup
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.Logger
-import com.intellij.openapi.editor.colors.EditorColorsManager
-import com.intellij.openapi.project.DumbService
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.ui.ComboBox
@@ -27,7 +26,6 @@ import com.intellij.openapi.ui.MessageDialogBuilder
 import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.util.IconLoader
 import com.intellij.openapi.util.SystemInfo
-import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.wm.ToolWindow
 import com.intellij.openapi.wm.ToolWindowFactory
 import com.intellij.openapi.wm.ToolWindowType
@@ -39,23 +37,10 @@ import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.content.ContentFactory
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
-import com.jediterm.core.util.TermSize
-import com.jediterm.terminal.ProcessTtyConnector
-import com.jediterm.terminal.TerminalColor
-import com.jediterm.terminal.TextStyle
-import com.jediterm.terminal.emulator.ColorPalette
-import com.jediterm.terminal.ui.settings.DefaultSettingsProvider
-import com.pty4j.PtyProcess
-import com.pty4j.PtyProcessBuilder
-import com.pty4j.WinSize
 import java.awt.*
-import java.awt.datatransfer.DataFlavor
-import java.awt.datatransfer.Transferable
 import java.awt.event.InputEvent
 import java.awt.event.KeyEvent
 import java.beans.PropertyChangeListener
-import java.io.File
-import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicInteger
 import javax.swing.*
 import kotlin.math.max
@@ -63,16 +48,17 @@ import kotlin.math.min
 
 /**
  * The standalone YOLO panel — a public ToolWindowFactory (registered in plugin.xml) that replicates the
- * Terminal's "AI Agents" dropdown experience without using any internal Terminal API.
+ * Terminal's "AI Agents" dropdown experience without depending on the Terminal plugin at compile time.
  *
  * The panel shows a global "Skip permissions" toggle and a settings gear in its header, and an **agents
- * dropdown** (icon + name) that mirrors the Terminal's AI Agents selector. Clicking **Launch** opens the
- * selected agent in a new **tab** — a real PTY — inside the panel, so several agents can run side by side
- * like IDEA's built-in Terminal and the user switches between them with the tabs.
+ * dropdown** (icon + name) that mirrors the Terminal's AI Agents selector. Clicking **Launch** builds an
+ * [AgentLaunchRequest]; [AgentTerminalLauncherFactory] then picks the terminal engine for the current IDE.
  *
- * The terminal is a third-party, fully public component (JediTerm + PTY4J, bundled with the IntelliJ
- * Platform), so no `@ApiStatus.Internal` / `@Experimental` Terminal API is touched and the plugin stays
- * Marketplace-safe.
+ * The default engine is a real PTY rendered in the panel (JediTerm + PTY4J, public APIs bundled with the
+ * IntelliJ Platform), so it stays Marketplace-safe and works on 2023.3+. On 2026.3+ the factory embeds
+ * IDEA's Reworked Terminal (libghostty-vt) view in this same panel when its reflective, internal tab
+ * API is available, falling back to JediTerm on older IDEs or any failure. A launch never escapes to
+ * IDEA's own Terminal tool window.
  */
 class YoloToolWindowFactory : ToolWindowFactory {
 
@@ -131,54 +117,9 @@ class YoloToolWindowFactory : ToolWindowFactory {
     }
 }
 
-/** One entry in the agents dropdown. */
-private data class AgentRow(
-    val id: String,
-    val displayName: String,
-    val command: String,
-    val baseArgs: String,
-    val skipFlag: String,
-    val resumeFlag: String,
-    val iconPath: String
-)
-
-/**
- * Terminal settings for the embedded widget. Extends JediTerm's [DefaultSettingsProvider] and only
- * overrides the font: it reuses the IDE's own console font (the same one IDEA's Terminal uses, which
- * already renders Chinese correctly on this machine), so character cells line up AND CJK glyphs are not
- * clipped. Falls back to a logical monospace if the IDE font can't be resolved.
- */
-private class YoloTerminalSettings : DefaultSettingsProvider() {
-    private val consoleFont: Font = runCatching {
-        val scheme = EditorColorsManager.getInstance().globalScheme
-        Font(scheme.consoleFontName, Font.PLAIN, scheme.consoleFontSize)
-    }.getOrElse { Font(Font.MONOSPACED, Font.PLAIN, 14) }
-
-    override fun getTerminalFont(): Font = consoleFont
-    override fun getTerminalFontSize(): Float = consoleFont.size.toFloat()
-
-    /**
-     * Use a 256-color-aware palette. JediTerm's default palette only resolves the first 16 ANSI
-     * indices and asserts `index < 16` for any 256-color (SGR `38;5;n`) text; with assertions enabled
-     * in the host JVM that throws from inside `paintComponent` and blanks the whole terminal. Our
-     * palette resolves indices 16..255 via the standard xterm-256 formula instead.
-     */
-    override fun getTerminalColorPalette(): ColorPalette = YoloColorPalette()
-
-    /**
-     * The default hyperlink color is pure `java.awt.Color.BLUE` (0,0,255) — far too bright for the panel.
-     * Use the user-configured color (Settings | Tools | YOLO), falling back to the muted steel-blue default.
-     */
-    override fun getHyperlinkColor(): TextStyle {
-        val rgb = runCatching { AgentExtenderSettings.getInstance().state.linkColorRgb }
-            .getOrDefault(AgentExtenderSettings.DEFAULT_LINK_COLOR_RGB)
-        return TextStyle(TerminalColor(rgb), null)
-    }
-}
-
 private class YoloPanel(
     private val project: Project
-) : JBPanel<YoloPanel>(), Disposable {
+) : JBPanel<YoloPanel>(), Disposable, TerminalLauncherHost {
 
     private companion object {
         /** CardLayout key for [contentArea]: the empty placeholder shown before any terminal is launched. */
@@ -283,10 +224,12 @@ private class YoloPanel(
     /** The terminal widget of the currently selected tab (drives scale + Ctrl+C targeting). */
     private fun activeWidget(): YoloJediTermWidget? = activeSession()?.widget
 
-    /** One open terminal: its widget, its PTY process, the agent row, its tab header, and its card key. */
+    /** One open terminal: its rendered component, an optional JediTerm widget, teardown, and its tab. */
     private data class Session(
-        val widget: YoloJediTermWidget,
-        val process: Process,
+        val component: JComponent,
+        /** Non-null only for JediTerm sessions (HiDPI reinitialisation + Ctrl+C targeting). */
+        val widget: YoloJediTermWidget?,
+        val close: () -> Unit,
         val row: AgentRow,
         val tabComp: JComponent,
         val cardKey: String
@@ -446,20 +389,21 @@ private class YoloPanel(
         rescanInstalled(rows)
     }
 
-    /** Populate the dropdown from the persisted installed-agents cache (instant, no PATH probes). */
+    /**
+     * Populate the dropdown from the persisted installed-agents cache (instant, no PATH probes).
+     *
+     * Only agents whose command is in [InstalledAgents.installed] are launchable, so that set is the
+     * single source of truth. We must NOT fall back to `customTools` or to showing every registry row
+     * when the cache is empty: `customTools` is a cumulative, never-pruned history (startup syncs add
+     * detected agents, installs call [InstalledAgents.markInstalled], users add their own), so it lists
+     * agents that were installed once but no longer are; the empty-cache branch showed all 50 registry
+     * agents. The background rescan fills the cache and re-populates once it has real results.
+     */
     private fun populateFromCache(rows: List<AgentRow>) {
-        val cached = InstalledAgents.installed()
-        // Startup detection (syncInstalledAgents) records the agents it probed into customTools. Until the
-        // first background PATH scan has filled the installed cache, fall back to those so a fresh sandbox
-        // never opens with an empty dropdown. If neither has data yet, show every row rather than nothing;
-        // the background rescan narrows the list to the installed set once it finishes.
-        val fallback = AgentExtenderSettings.getInstance().state.customTools
-            .map { it.command.lowercase().trim() }
-            .filter { it.isNotBlank() }
-            .toSet()
-        val known = cached.ifEmpty { fallback }
-        val visible = if (known.isEmpty()) rows else rows.filter {
-            it.command.isBlank() || it.id == MANAGE_AGENTS_ID || known.contains(it.command.lowercase())
+        val installed = InstalledAgents.installed()
+        val visible = rows.filter {
+            it.command.isBlank() || it.id == MANAGE_AGENTS_ID ||
+                installed.contains(it.command.trim().lowercase())
         }
         agentCombo.removeAllItems()
         visible.forEach { agentCombo.addItem(it) }
@@ -704,96 +648,40 @@ private class YoloPanel(
 
         LOG.info("${Yolo.NAME}: starting agent=${row.displayName}, command=$shellCmd")
 
-        ApplicationManager.getApplication().executeOnPooledThread {
-            try {
-                val process = PtyProcessBuilder(ptyCommand)
-                    .setDirectory(dir)
-                    .setEnvironment(env)
-                    .setRedirectErrorStream(true)
-                    .start()
-                // Tracks what the user types so links are never painted inside the agent's input box.
-                // Declared here because the tty connector below feeds it and the filters (added later,
-                // once the widget exists) read it.
-                val typedInput = TypedInputGuard()
-                val connector = object : ProcessTtyConnector(process, StandardCharsets.UTF_8) {
-                    override fun getName(): String = YoloConstants.ID
+        // The panel only assembles the launch request; the factory picks the terminal engine
+        // (libghostty on 263+, the in-panel JediTerm widget otherwise) and owns the fallback.
+        val request = AgentLaunchRequest(
+            project = project,
+            command = ptyCommand.toList(),
+            env = env,
+            workingDirectory = dir,
+            row = row
+        )
+        AgentTerminalLauncherFactory.create(this).launch(request)
+    }
 
-                    /**
-                     * Everything the user types reaches the agent through here — the one place where our
-                     * input can be told apart from the agent's output. A PTY returns one undifferentiated
-                     * stream, so the echo of a keystroke is indistinguishable from agent output by the
-                     * time it is painted; recording it here lets [TypedInputGuard] keep the text being
-                     * typed free of hyperlinks (see [InputAwareLinkFilter]).
-                     *
-                     * [ProcessTtyConnector.write] (the String overload) delegates to this method, so
-                     * overriding only this one records each keystroke exactly once.
-                     */
-                    override fun write(bytes: ByteArray) {
-                        typedInput.onUserInput(String(bytes, StandardCharsets.UTF_8))
-                        super.write(bytes)
-                    }
+    /** JediTerm hands back its widget + PTY; both engines render inside the panel. */
+    override fun onJediTermSession(widget: YoloJediTermWidget, process: Process, row: AgentRow) {
+        addTerminalSession(
+            component = widget,
+            focusable = widget.getTerminalPanel(),
+            widget = widget,
+            close = {
+                runCatching { widget.close() }
+                runCatching { process.destroyForcibly() }
+            },
+            row = row
+        )
+    }
 
-                    /**
-                     * Push the terminal size to the PTY so the child process (and any interactive TUI it
-                     * spawns) learns the real grid dimensions. JediTerm's [ProcessTtyConnector] does NOT
-                     * override `resize` — its default is a no-op — so without this the PTY winsize stays at
-                     * the OS default (80x24) and is never updated when the panel is resized. The TUI then
-                     * redraws against that stale size: clearing/rewriting lines with wrong cursor math
-                     * produces the ghosting and duplicate lines seen when moving the selection with arrow
-                     * keys. pty4j's [PtyProcess.setWinSize] updates the PTY and raises SIGWINCH, so the TUI
-                     * re-queries and re-renders at the correct width/height.
-                     */
-                    override fun resize(termSize: TermSize) {
-                        val p = getProcess()
-                        if (p is PtyProcess) runCatching { p.setWinSize(WinSize(termSize.columns, termSize.rows)) }
-                    }
-                }
-                ApplicationManager.getApplication().invokeLater {
-                    try {
-                        val widget = YoloJediTermWidget(YoloTerminalSettings())
-                        // Hard-wrap state shared by all reference filters so they can reconstruct references
-                        // the terminal split across physical lines, and suppress duplicate / false links.
-                        val wrapState = WrapState()
-                        // File references (path[:line[:col]], ranges, ~/, file://, quoted paths with spaces).
-                        widget.addHyperlinkFilter(InputAwareLinkFilter(FileLinkFilter(project, dir, wrapState), typedInput))
-                        // Class.member / Class#member → the specific method/field/inner class. Runs before the
-                        // stack-trace filter so a reconstructed continuation tail (via continuationSpan) suppresses
-                        // any stray bare-name match (e.g. a `.pl` extension) that would otherwise overlap it.
-                        widget.addHyperlinkFilter(InputAwareLinkFilter(MemberLinkFilter(project, wrapState), typedInput))
-                        // Type references (qualified names and project simple names) → class declaration.
-                        widget.addHyperlinkFilter(InputAwareLinkFilter(TypeLinkFilter(project, wrapState = wrapState), typedInput))
-                        // Stack-trace frames / tracebacks where only the file name is printed (Bar.java:123, File "x", line N).
-                        widget.addHyperlinkFilter(
-                            InputAwareLinkFilter(StackTraceLinkFilter(project, dir, wrapState), typedInput)
-                        )
-                        // http(s):// URLs → system browser (does not hide the pane).
-                        widget.addHyperlinkFilter(InputAwareLinkFilter(UrlLinkFilter(), typedInput))
-                        widget.setTtyConnector(connector)
-                        installFileDrop(widget)
-                        // Warm the project-type cache off the terminal thread so the first streamed line
-                        // doesn't stall while the snapshot is built.
-                        if (!DumbService.isDumb(project)) {
-                            ApplicationManager.getApplication().executeOnPooledThread {
-                                runCatching { YoloProjectTypes.snapshot(project) }
-                            }
-                        }
-                        // Add to a laid-out container and force a grid recompute first, then start — so the
-                        // terminal's character grid is sized to the real component and a scale change later
-                        // triggers a clean recompute (no ghost artifacts).
-                        addTerminalSession(widget, process, row)
-                        widget.start()
-                        // Hand keyboard focus to the terminal so the caret lands in the agent's
-                        // panel (user can type immediately) and Ctrl+C is delivered to the terminal
-                        // as SIGINT instead of being intercepted by IDEA's global Copy shortcut.
-                        SwingUtilities.invokeLater { widget.getTerminalPanel().requestFocusInWindow() }
-                    } catch (e: Exception) {
-                        LOG.warn("${Yolo.NAME}: failed to embed terminal for ${row.displayName}", e)
-                    }
-                }
-            } catch (e: Exception) {
-                LOG.warn("${Yolo.NAME}: failed to start agent ${row.displayName}", e)
-            }
-        }
+    /** Reworked Terminal (libghostty) hands back its view component and a callback closing its tab. */
+    override fun onReworkedSession(
+        component: JComponent,
+        focusable: JComponent?,
+        close: () -> Unit,
+        row: AgentRow
+    ) {
+        addTerminalSession(component, focusable, null, close, row)
     }
 
     /**
@@ -801,105 +689,28 @@ private class YoloPanel(
      * replaces an existing terminal), so several agents can run side by side and the user switches
      * between them like IDEA's built-in Terminal tabs.
      */
-    private fun addTerminalSession(widget: YoloJediTermWidget, process: Process, row: AgentRow) {
+    private fun addTerminalSession(
+        component: JComponent,
+        focusable: JComponent?,
+        widget: YoloJediTermWidget?,
+        close: () -> Unit,
+        row: AgentRow
+    ) {
         val cardKey = "session-${sessionSeq++}"
-        contentArea.add(widget, cardKey)
-        val tabComp = buildTabComponent(row, widget)
+        contentArea.add(component, cardKey)
+        val tabComp = buildTabComponent(row, component)
         tabBar.add(tabComp)
-        sessions.add(Session(widget, process, row, tabComp, cardKey))
+        sessions.add(Session(component, widget, close, row, tabComp, cardKey))
         selectedIndex = sessions.lastIndex
         cardLayout.show(contentArea, cardKey)
         updateTabSelection()
         updateTabDropdownVisibility()
 
-        // JediTerm's own TerminalPanel handles ongoing resizes itself: its built-in `componentResized`
-        // listener recomputes the grid (sizeTerminalFromComponent) without re-deriving the font — so text
-        // stays sharp on HiDPI — and recreates the backing image via postResize, so no ghost glyphs.
-        //
-        // The only thing we drive manually is the *initial* grid, which YoloTerminalPanel recomputes once
-        // the first time it reaches a real (non-zero) size. We add to a laid-out card first so the
-        // widget has real dimensions to size against, then start.
         tabBarScroll.revalidate()
         tabBarScroll.repaint()
         contentArea.revalidate()
-        SwingUtilities.invokeLater { widget.getTerminalPanel().requestFocusInWindow() }
+        SwingUtilities.invokeLater { (focusable ?: component).requestFocusInWindow() }
     }
-
-    /**
-     * Enables dragging files (from the OS file manager or the IDE's Project view) onto the terminal: their
-     * paths are typed into the agent's input line. The path string is fed straight to the PTY through the
-     * terminal's TTY connector — the exact same path every keystroke takes — so the agent sees precisely
-     * what a user would have typed. Any pre-existing [TransferHandler] (e.g. JediTerm's paste) is preserved
-     * by delegating non-file flavors to it.
-     *
-     * The PTY write is pushed to a pooled thread so a stalled stdin pipe can never block the UI thread.
-     */
-    private fun installFileDrop(widget: YoloJediTermWidget) {
-        val delegate = widget.transferHandler
-        widget.transferHandler = object : TransferHandler() {
-            override fun canImport(support: TransferHandler.TransferSupport): Boolean =
-                support.isDataFlavorSupported(DataFlavor.javaFileListFlavor) ||
-                    virtualFileFlavor(support.transferable) != null ||
-                    (delegate?.canImport(support) ?: false)
-
-            override fun importData(support: TransferHandler.TransferSupport): Boolean {
-                if (support.isDataFlavorSupported(DataFlavor.javaFileListFlavor) ||
-                    virtualFileFlavor(support.transferable) != null
-                ) {
-                    val text = extractDroppedPaths(support.transferable)
-                        .takeIf { it.isNotEmpty() }
-                        ?.joinToString(" ") { quotePath(it) }
-                    if (text != null) {
-                        val connector = widget.ttyConnector
-                        ApplicationManager.getApplication().executeOnPooledThread {
-                            runCatching { connector?.write(text) }
-                                .onFailure { LOG.warn("${Yolo.NAME}: failed to insert dropped file path", it) }
-                        }
-                    }
-                    return true
-                }
-                return delegate?.importData(support) ?: false
-            }
-        }
-    }
-
-    /**
-     * The IDE's Project-view drag advertises a `VirtualFile` (array) flavor. Its holder class
-     * (`com.intellij.ide.DataFlavors`) is not on the plugin's compile classpath, so we match the flavor by
-     * its representation class instead of referencing the constant.
-     */
-    private fun virtualFileFlavor(transferable: Transferable): DataFlavor? =
-        transferable.transferDataFlavors.firstOrNull { flavor ->
-            val rc = runCatching { flavor.representationClass }.getOrNull()
-            rc == VirtualFile::class.java || rc == Array<VirtualFile>::class.java
-        }
-
-    /** Pull file paths from a drop, accepting both OS file drags and IDE-internal VirtualFile drags. */
-    private fun extractDroppedPaths(transferable: Transferable): List<String> {
-        runCatching {
-            (transferable.getTransferData(DataFlavor.javaFileListFlavor) as? List<*>)
-                ?.filterIsInstance<File>()?.map { it.absolutePath }
-        }.getOrNull()?.let { if (it.isNotEmpty()) return it }
-
-        virtualFileFlavor(transferable)?.let { flavor ->
-            runCatching { transferable.getTransferData(flavor) }
-                .getOrNull()
-                ?.let { data ->
-                    val paths = when (data) {
-                        is Array<*> -> data.filterIsInstance<VirtualFile>().map { it.path }
-                        is List<*> -> data.filterIsInstance<VirtualFile>().map { it.path }
-                        else -> emptyList()
-                    }
-                    if (paths.isNotEmpty()) return paths
-                }
-        }
-
-        return emptyList()
-    }
-
-    /** Quote a path that contains whitespace so the agent's input treats it as one argument. */
-    private fun quotePath(path: String): String =
-        if (path.any { it.isWhitespace() }) "\"$path\"" else path
 
     /** Repaint every tab header so the selected one is highlighted and the rest are flat. */
     private fun updateTabSelection() {
@@ -940,9 +751,9 @@ private class YoloPanel(
         updateTabSelection()
     }
 
-    /** Select the session whose widget matches [widget] (tab headers are matched by widget, which is stable). */
-    private fun selectByWidget(widget: YoloJediTermWidget) {
-        val i = sessions.indexOfFirst { it.widget == widget }
+    /** Select the session whose component matches [component] (the component reference is stable). */
+    private fun selectByComponent(component: JComponent) {
+        val i = sessions.indexOfFirst { it.component == component }
         if (i >= 0) selectTab(i)
     }
 
@@ -967,7 +778,7 @@ private class YoloPanel(
     }
 
     /** Build one entry of the tab strip: agent icon + name + a close (✕) button that tears down that session. */
-    private fun buildTabComponent(row: AgentRow, widget: YoloJediTermWidget): JComponent {
+    private fun buildTabComponent(row: AgentRow, component: JComponent): JComponent {
         val icon = if (row.command.isBlank()) null else AgentIcons.forAgent(row.id, row.iconPath)
         val nameLabel = JBLabel(row.displayName, icon, SwingConstants.LEFT).apply {
             // Pin an explicit, theme-aware foreground so the name is always readable regardless of LaF.
@@ -986,9 +797,9 @@ private class YoloPanel(
             toolTipText = message("panel.closeTab")
             font = JBUI.Fonts.smallFont()
             addActionListener {
-                // Look the session up by widget at click time: indices shift when an earlier tab is
-                // closed, but the widget reference is stable, so we always find the right tab.
-                val i = sessions.indexOfFirst { it.widget == widget }
+                // Look the session up by component at click time: indices shift when an earlier tab
+                // is closed, but the component reference is stable, so we always find the right tab.
+                val i = sessions.indexOfFirst { it.component == component }
                 if (i >= 0 && confirmCloseTab()) closeSession(i)
             }
         }
@@ -1011,7 +822,7 @@ private class YoloPanel(
             addMouseListener(object : java.awt.event.MouseAdapter() {
                 override fun mouseClicked(e: java.awt.event.MouseEvent) {
                     if (closeBtn.bounds.contains(e.point)) return
-                    selectByWidget(widget)
+                    selectByComponent(component)
                 }
             })
         }
@@ -1032,11 +843,10 @@ private class YoloPanel(
         if (index !in sessions.indices) return
         val session = sessions[index]
         tabBar.remove(session.tabComp)
-        contentArea.remove(session.widget)
+        contentArea.remove(session.component)
         val wasSelected = index == selectedIndex
         sessions.removeAt(index)
-        runCatching { session.widget.close() }
-        runCatching { session.process.destroyForcibly() }
+        runCatching { session.close() }
         if (sessions.isEmpty()) {
             selectedIndex = -1
             cardLayout.show(contentArea, CARD_EMPTY)
@@ -1094,10 +904,7 @@ private class YoloPanel(
     override fun dispose() {
         IdeEventQueue.getInstance().removeDispatcher(terminalKeyDispatcher)
         Toolkit.getDefaultToolkit().removePropertyChangeListener("awt.font.desktophints", scaleChangeListener)
-        sessions.forEach { session ->
-            runCatching { session.widget.close() }
-            runCatching { session.process.destroyForcibly() }
-        }
+        sessions.forEach { session -> runCatching { session.close() } }
         sessions.clear()
     }
 }
