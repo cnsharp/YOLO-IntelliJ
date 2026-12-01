@@ -79,6 +79,14 @@
         <fileEditorProvider implementation="com.cnsharp.yolo.panel.ManageAgentsEditorProvider"/>
     </extensions>
 
+    <!-- Public EP (since 2023.3) feeding the Terminal tool window's new-tab dropdown (⌄) with one
+         entry per installed agent CLI; JetBrains' own "New SSH Session…" action comes through the
+         same mechanism. The terminal plugin is an optional dependency, so on IDEs without it this
+         extension is simply ignored and the provider class never loads. -->
+    <extensions defaultExtensionNs="org.jetbrains.plugins.terminal">
+        <openPredefinedTerminalProvider implementation="com.cnsharp.yolo.terminal.YoloAgentTerminalProvider"/>
+    </extensions>
+
 
     <actions>
         <!-- text/description omitted: resolved by the <resource-bundle> above via

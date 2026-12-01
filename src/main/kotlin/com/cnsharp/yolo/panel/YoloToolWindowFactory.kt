@@ -11,6 +11,7 @@ import com.cnsharp.yolo.terminal.AgentTerminalLauncherFactory
 import com.cnsharp.yolo.terminal.FileDropSupport
 import com.cnsharp.yolo.terminal.TerminalLauncherHost
 import com.cnsharp.yolo.terminal.YoloJediTermWidget
+import com.cnsharp.yolo.util.WelcomeProject
 import com.cnsharp.yolo.util.baseName
 import com.intellij.icons.AllIcons
 import com.intellij.ide.IdeEventQueue
@@ -69,6 +70,13 @@ class YoloToolWindowFactory : ToolWindowFactory {
         /** Floor for the seeded initial width: never seed narrower than this even on very narrow windows. */
         const val PANEL_MIN_WIDTH = 360
     }
+
+    // isApplicable exists on 2023.3 (our minimum IDE); isApplicableAsync delegates to it.
+    @Suppress("OVERRIDE_DEPRECATION")
+    override fun isApplicable(project: Project): Boolean =
+        // Welcome screen is a real Project in 2026.x (isDefault=false), so use the platform's own
+        // predicate. No real project means no YOLO panel: nothing to launch until one is opened.
+        !WelcomeProject.isWelcome(project)
 
     override fun init(toolWindow: ToolWindow) {
         // Set the title as early as registration so the stripe never briefly shows the bare id "YOLO".

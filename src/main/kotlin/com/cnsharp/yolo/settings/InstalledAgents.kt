@@ -11,9 +11,9 @@ import com.intellij.openapi.application.ApplicationManager
  * probe; [rescan] re-detects the given commands on a background thread, updates the cache, and notifies the
  * caller only when the detected set actually changed.
  *
- * Staleness is the caller's responsibility: [rescan] may be started several times concurrently (e.g. the
- * dropdown rebuilding while a previous scan is still running), so callers guard their [onChanged] callback
- * with their own generation token — the dropdown panel uses [YoloPanel.refreshGeneration] for exactly this.
+ * A result can still be stale if a rebuild started after the scan was launched, so callers guard their
+ * callback with their own generation token — the panel uses YoloPanel.refreshGeneration for exactly this.
+ * The concurrent scans themselves are coalesced into one probe (see [rescan]).
  */
 object InstalledAgents {
 
@@ -22,32 +22,70 @@ object InstalledAgents {
      *  providers-button state) iterates it — that would throw ConcurrentModificationException. */
     private val lock = Any()
 
+    /** The one probe currently running. A caller arriving mid-scan joins it (appends its callback)
+     *  instead of starting a second process probe, so the YOLO panel and the terminal dropdown share
+     *  the same scan and the same completion event. */
+    private var inFlight: ScanJob? = null
+
+    private class ScanJob {
+        /** Mutated/read only under [lock], then copied out before dispatch on the EDT. */
+        val callbacks = mutableListOf<(Set<String>) -> Unit>()
+    }
+
     /** Lower-cased commands currently cached as installed. Returns a snapshot copy, safe on any thread. */
     fun installed(): Set<String> = synchronized(lock) {
         AgentExtenderSettings.getInstance().state.installedCommands.toSet()
     }
 
     /**
-     * Re-detect [commands] for presence on PATH on a background thread, persist the result into the shared
-     * cache, and invoke [onChanged] on the EDT **only when** the detected set differs from the cache — with
-     * the up-to-date installed set. Callers must guard [onChanged] against stale concurrent scans.
+     * Re-detect installed commands on a background thread, persist the result into the shared cache,
+     * and invoke every registered [onChanged] on the EDT **only when** the detected set differs.
+     *
+     * Concurrent calls are coalesced into ONE probe: a caller arriving while a scan is in flight just
+     * appends its callback and returns, so the YOLO panel and the terminal dropdown never run duplicate
+     * PATH probes. The probe covers the full command universe ([commands] plus registry defaults and
+     * custom tools) rather than only this caller's list, so a joining caller's commands are covered too.
+     * Callers must still guard their callback against stale results from an earlier, now-superseded
+     * scan (the panel uses [YoloPanel.refreshGeneration] for exactly this).
      */
     fun rescan(commands: List<String>, onChanged: (Set<String>) -> Unit) {
+        val job: ScanJob = synchronized(lock) {
+            inFlight?.let { running ->
+                running.callbacks += onChanged
+                return
+            }
+            ScanJob().also { created ->
+                created.callbacks += onChanged
+                inFlight = created
+            }
+        }
         val app = ApplicationManager.getApplication()
+        // Snapshot the command universe on the caller's thread (usually EDT); reading customTools on
+        // the probe thread could race with a Settings Apply that mutates the list.
+        val allCommands = (commands.asSequence() +
+            AgentRegistry.agents.asSequence().map { it.command } +
+            AgentExtenderSettings.getInstance().state.customTools.asSequence().map { it.command })
+            .map { it.trim().lowercase() }.filter { it.isNotEmpty() }.distinct().toList()
         app.executeOnPooledThread {
             // Batch probe: one login shell for the whole list instead of one per command (see
             // AgentDetector.canExecuteAll). The per-command version took ~47s for the 50 registry
             // agents, so the dropdown looked permanently empty while this scan was still running.
-            val detected = AgentDetector.canExecuteAll(commands)
+            val detected = AgentDetector.canExecuteAll(allCommands)
             app.invokeLater {
                 val state = AgentExtenderSettings.getInstance().state
+                val callbacks: List<(Set<String>) -> Unit>
+                val changed: Boolean
                 synchronized(lock) {
-                    if (detected == state.installedCommands.toSet()) return@invokeLater
-                    state.installedCommands.clear()
-                    state.installedCommands.addAll(detected.sorted())
+                    changed = detected != state.installedCommands.toSet()
+                    if (changed) {
+                        state.installedCommands.clear()
+                        state.installedCommands.addAll(detected.sorted())
+                    }
+                    inFlight = null
+                    callbacks = job.callbacks.toList()
                 }
                 // `detected` is already the new installed set, so pass it directly (no unsynchronized list read).
-                onChanged(detected)
+                if (changed) callbacks.forEach { it(detected) }
             }
         }
     }

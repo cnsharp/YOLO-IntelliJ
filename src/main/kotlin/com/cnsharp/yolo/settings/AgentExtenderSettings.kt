@@ -133,6 +133,15 @@ class AgentExtenderSettings : PersistentStateComponent<AgentExtenderSettings.Sta
         // Toolbar global "Resume session" checkbox state; off by default, only injects the agent's resumeFlag when checked.
         var resumeEnabled: Boolean = false
         /**
+         * Per-agent Y/R toggles for the Terminal dropdown, keyed by lower-cased command. Scoped to a
+         * single agent: flipping Y for `claude` never changes `codex`. Also kept separate from
+         * [skipEnabled]/[resumeEnabled] (YOLO panel header), so the two Y/R groups never interfere.
+         * Only the dropdown launcher reads these maps.
+         */
+        var terminalSkipEnabledByAgent: MutableMap<String, Boolean> = mutableMapOf()
+        /** Per-agent R state, independent of [resumeEnabled] — see [terminalSkipEnabledByAgent]. */
+        var terminalResumeEnabledByAgent: MutableMap<String, Boolean> = mutableMapOf()
+        /**
          * When true, the "Skip permissions" launch warning is suppressed. Set when the user ticks
          * "Don't show this warning again" in the warning dialog (or the matching Settings checkbox), so the
          * warning never pops up again.

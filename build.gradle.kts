@@ -96,6 +96,16 @@ intellijPlatformTesting {
     }
 }
 
+// When a local IDEA is present, use `local` (offline, no download); if CI/Release
+// doesn't provide that property, fall back to `create` (downloads).
+// Resolution order: -PlocalIdeaPath (CLI) > local.properties (gitignored) > download.
+val localProps = Properties().apply {
+    val f = rootProject.file("local.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+val localIdeaPath = providers.gradleProperty("localIdeaPath").orNull
+    ?: localProps.getProperty("localIdeaPath")
+
 repositories {
     mavenCentral()
     intellijPlatform {
@@ -103,23 +113,12 @@ repositories {
         // (terminal, etc.) are resolved from.
         defaultRepositories()
         // For local offline builds: resolve bundled plugins from the locally installed IDEA
-        // (pairs with local(...) in dependencies below).
-        // For local use: uncomment the next line.
-        // localPlatformArtifacts()
+        // (pairs with local(...) in dependencies below). Only meaningful with a local platform.
+        if (localIdeaPath != null) localPlatformArtifacts()
     }
 }
 
 dependencies {
-    // When a local IDEA is present, use `local` (offline, no download); if CI/Release
-    // doesn't provide that property, fall back to `create` (downloads).
-    // Resolution order: -PlocalIdeaPath (CLI) > local.properties (gitignored) > download.
-    val localProps = Properties().apply {
-        val f = rootProject.file("local.properties")
-        if (f.exists()) f.inputStream().use { load(it) }
-    }
-    val localIdeaPath = providers.gradleProperty("localIdeaPath").orNull
-        ?: localProps.getProperty("localIdeaPath")
-
     intellijPlatform {
         if (localIdeaPath != null) {
             local(file(localIdeaPath))
@@ -130,6 +129,10 @@ dependencies {
             // com.intellij.gotoClassContributor EP), so Community is a valid, stricter baseline.
             create(IntelliJPlatformType.IntellijIdeaCommunity, "2023.3")
         }
+        // The Terminal tool window menu EP (YoloAgentTerminalProvider) lives in the Terminal plugin.
+        // bundledPlugin only puts it on the compile classpath (the IDE ships it at runtime); it also
+        // makes pluginVerification check the EP against each target IDE.
+        bundledPlugin("org.jetbrains.plugins.terminal")
     }
 
     // PTY4J is in lib/ up to 2026.2, but from 2026.3 (263) it is a separate bundled plugin whose
