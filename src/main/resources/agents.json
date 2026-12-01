@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "updatedAt": "2026-11-19",
+  "updatedAt": "2026-12-01",
   "agents": [
     {
       "id": "claude",
@@ -999,31 +999,6 @@
       "lastReleaseAt": "2026-11-19T00:18:42Z"
     },
     {
-      "id": "agoragentic",
-      "baseArgs": "",
-      "displayName": "Agoragentic",
-      "command": "agoragentic-mcp",
-      "skipFlag": "",
-      "resumeFlag": "",
-      "icon": "agoragentic.png",
-      "url": "https://agoragentic.com",
-      "status": "maintaining",
-      "latestVersion": "1.3.6",
-      "platformSupport": {
-        "darwin": "supported",
-        "win32": "supported",
-        "linux": "supported"
-      },
-      "uninstall": {
-        "cmd": "npm uninstall -g agoragentic-mcp"
-      },
-      "install": {
-        "type": "npm",
-        "pkg": "agoragentic-mcp"
-      },
-      "lastReleaseAt": "2026-07-23T18:23:23Z"
-    },
-    {
       "id": "cortex-code",
       "baseArgs": "",
       "displayName": "Cortex Code",
@@ -1114,31 +1089,6 @@
         }
       },
       "lastReleaseAt": "2026-11-11T06:10:25Z"
-    },
-    {
-      "id": "deepagents",
-      "baseArgs": "",
-      "displayName": "DeepAgents",
-      "command": "deepagents-acp",
-      "skipFlag": "",
-      "resumeFlag": "",
-      "icon": "deepagents.svg",
-      "url": "https://docs.langchain.com/oss/javascript/deepagents/overview",
-      "status": "active",
-      "latestVersion": "0.1.40",
-      "platformSupport": {
-        "darwin": "supported",
-        "win32": "supported",
-        "linux": "supported"
-      },
-      "uninstall": {
-        "cmd": "npm uninstall -g deepagents-acp"
-      },
-      "install": {
-        "type": "npm",
-        "pkg": "deepagents-acp"
-      },
-      "lastReleaseAt": "2026-11-17T00:30:43Z"
     },
     {
       "id": "dirac",
