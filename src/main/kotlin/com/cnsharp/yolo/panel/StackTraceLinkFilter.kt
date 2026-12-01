@@ -1,5 +1,6 @@
 package com.cnsharp.yolo.panel
 
+import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.roots.ProjectRootManager
 import com.intellij.psi.search.FilenameIndex
@@ -74,8 +75,9 @@ class StackTraceLinkFilter(
     }
 
     /** Resolve a file name (possibly with directories) against the working dir, content roots, and the filename
-     *  index. Called from the click handler (EDT), wrapped in a read action because FilenameIndex / the
-     *  project model require one. */
+     *  index. The click handler runs [navigate] on a pooled thread (see [yoloHyperlink]), and both the content
+     *  roots and FilenameIndex require read access — so the whole project-model lookup is wrapped in a read
+     *  action. Plain `File.isFile` checks stay outside: they are filesystem calls that need no read lock. */
     private fun resolve(raw: String): File? {
         val base = File(baseDir, raw)
         if (base.isFile) return base
@@ -83,16 +85,20 @@ class StackTraceLinkFilter(
         // tests) we still resolve against the working dir and absolute paths below.
         val project = this.project
         if (project != null) {
-            for (root in ProjectRootManager.getInstance(project).contentRoots) {
-                val f = File(root.path, raw)
-                if (f.isFile) return f
-            }
-            // Bare file name: find by name across the project's indexed files.
-            if (!raw.contains('/') && !raw.contains('\\')) {
-                for (vf in FilenameIndex.getVirtualFilesByName(raw, GlobalSearchScope.projectScope(project))) {
-                    if (!vf.isDirectory) return File(vf.path)
+            val found = ReadAction.compute<File?, Exception> {
+                for (root in ProjectRootManager.getInstance(project).contentRoots) {
+                    val f = File(root.path, raw)
+                    if (f.isFile) return@compute f
                 }
+                // Bare file name: find by name across the project's indexed files.
+                if (!raw.contains('/') && !raw.contains('\\')) {
+                    for (vf in FilenameIndex.getVirtualFilesByName(raw, GlobalSearchScope.projectScope(project))) {
+                        if (!vf.isDirectory) return@compute File(vf.path)
+                    }
+                }
+                null
             }
+            if (found != null) return found
         }
         // Absolute / already-rooted path.
         val abs = File(raw)

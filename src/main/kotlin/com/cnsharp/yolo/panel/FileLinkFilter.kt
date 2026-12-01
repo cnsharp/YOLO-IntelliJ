@@ -374,12 +374,17 @@ class FileLinkFilter(
     }
 
     /** Resolve a possibly-relative path against the agent's working dir and the project's content roots.
-     *  Called from the click handler (EDT), wrapped in a read action because it touches the project model. */
+     *  The click handler runs [navigate] on a pooled thread (see [yoloHyperlink]), so every project-model
+     *  access — content roots AND FilenameIndex — must be inside a read action. Plain `File.isFile` checks
+     *  stay outside: they are filesystem calls that need no read lock. */
     private fun resolve(raw: String): File? {
         val project = this.project ?: return null
-        val anchors = mutableListOf(File(baseDir))
-        for (root in ProjectRootManager.getInstance(project).contentRoots) {
-            anchors += File(root.path)
+        val anchors = ReadAction.compute<List<File>, Exception> {
+            val result = mutableListOf(File(baseDir))
+            for (root in ProjectRootManager.getInstance(project).contentRoots) {
+                result += File(root.path)
+            }
+            result
         }
         val candidates = anchorCandidates(raw, anchors)
         val direct = candidates.firstOrNull { it.isFile }
