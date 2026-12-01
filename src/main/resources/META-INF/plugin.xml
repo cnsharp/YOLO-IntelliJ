@@ -38,6 +38,12 @@
          on 263+ without forcing older IDEs (which have no such plugin id) to reject this plugin.
          The panel creates its PTY directly via PtyProcessBuilder (YoloToolWindowFactory). -->
     <depends optional="true">com.intellij.modules.pty4j</depends>
+    <!-- On 2026.3+ the Reworked Terminal (libghostty-vt) view is embedded inside the YOLO panel
+         instead of our JediTerm widget, so agent CLIs get the modern protocols it supports.
+         Optional so the plugin still loads (and uses the in-panel JediTerm terminal) on older IDEs
+         or when the Terminal plugin is unavailable. The tab API is accessed reflectively, never
+         compiled against, so this dependency adds no compile-time requirement. -->
+    <depends optional="true">org.jetbrains.plugins.terminal</depends>
 
     <!-- Default (English) resource bundle for all user-visible text; YoloBundle_zh.properties provides Chinese.
          The action's text/description is also resolved by the platform from here via action.<id>.text. -->
@@ -61,6 +67,10 @@
                     icon="/icons/skipY.svg"
                     doNotActivateOnStart="true"
                     factoryClass="com.cnsharp.yolo.panel.YoloToolWindowFactory"/>
+        <!-- Reworked Terminal (libghostty) renders as an Editor, so JediTerm's HyperlinkFilter does
+             not apply to it. Feed the same YOLO patterns through the platform's console filter
+             pipeline instead. This EP is global: links also work in Run/Debug consoles. -->
+        <consoleFilterProvider implementation="com.cnsharp.yolo.panel.YoloConsoleFilterProvider"/>
         <!-- Opens the "Manage Agents" page as a tab in the MAIN EDITOR AREA (not the tool window), mirroring
              the VSCode Agent Manager. accept() matches only the synthetic ManageAgentsVirtualFile. -->
         <fileEditorProvider implementation="com.cnsharp.yolo.panel.ManageAgentsEditorProvider"/>

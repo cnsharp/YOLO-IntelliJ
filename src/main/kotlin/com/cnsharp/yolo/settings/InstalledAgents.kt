@@ -35,13 +35,10 @@ object InstalledAgents {
     fun rescan(commands: List<String>, onChanged: (Set<String>) -> Unit) {
         val app = ApplicationManager.getApplication()
         app.executeOnPooledThread {
-            val detected = commands.asSequence()
-                .map { it.trim() }
-                .filter { it.isNotBlank() }
-                .distinctBy { it.lowercase() }
-                .filter { AgentDetector.canExecute(it) }
-                .map { it.lowercase() }
-                .toSet()
+            // Batch probe: one login shell for the whole list instead of one per command (see
+            // AgentDetector.canExecuteAll). The per-command version took ~47s for the 50 registry
+            // agents, so the dropdown looked permanently empty while this scan was still running.
+            val detected = AgentDetector.canExecuteAll(commands)
             app.invokeLater {
                 val state = AgentExtenderSettings.getInstance().state
                 synchronized(lock) {
@@ -78,13 +75,7 @@ object InstalledAgents {
      * removed. Call off the EDT. Returns the final installed set.
      */
     fun syncInstalled(commands: Collection<String>): Set<String> {
-        val detected = commands.asSequence()
-            .map { it.trim() }
-            .filter { it.isNotBlank() }
-            .distinctBy { it.lowercase() }
-            .filter { AgentDetector.canExecute(it) }
-            .map { it.lowercase() }
-            .toSet()
+        val detected = AgentDetector.canExecuteAll(commands.toList())
         val state = AgentExtenderSettings.getInstance().state
         synchronized(lock) {
             state.installedCommands.clear()

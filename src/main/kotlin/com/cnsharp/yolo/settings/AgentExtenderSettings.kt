@@ -88,7 +88,9 @@ class AgentExtenderSettings : PersistentStateComponent<AgentExtenderSettings.Sta
         // Reconcile the persisted install cache against the FINAL catalog (the remote list was
         // merged in just before this). Include user-added custom tools so their commands are not
         // dropped. This is a full replace, not markInstalled: an agent uninstalled since last run
-        // (e.g. qoder after ~/.qoder was removed) must stop being reported as installed.
+        // (e.g. qoder after ~/.qoder was removed) must stop being reported as installed. The probe
+        // is batched (one login shell for the whole list, see AgentDetector.canExecuteAll) — one
+        // shell per agent took ~47s and left the cache empty for most of startup.
         val commands = (AgentRegistry.agents.asSequence().map { it.command } +
             currentState.customTools.asSequence().map { it.command }).distinct().toList()
         val installed = InstalledAgents.syncInstalled(commands)
