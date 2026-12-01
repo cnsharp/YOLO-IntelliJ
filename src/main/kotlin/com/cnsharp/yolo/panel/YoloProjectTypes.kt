@@ -197,7 +197,12 @@ object YoloProjectTypes {
         val file = cacheFile(project) ?: return
         file.parentFile?.mkdirs()
         val tmp = File(file.parentFile, "${file.name}.tmp")
-        tmp.writeText((sequenceOf(CACHE_HEADER) + snapshot.simple.asSequence()).joinToString("\n"))
+        // Build the text with a plain StringBuilder: sequenceOf(CACHE_HEADER) compiles to
+        // SequencesKt.sequenceOf(Object), a single-element overload absent from the Kotlin stdlib
+        // shipped with IDEA 233 — plugin verification reports it as an unresolved method.
+        val text = StringBuilder().append(CACHE_HEADER)
+        for (name in snapshot.simple) text.append('\n').append(name)
+        tmp.writeText(text.toString())
         runCatching {
             Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
         }.onFailure {

@@ -56,6 +56,9 @@ intellijPlatform {
     // target IDE is listed explicitly.
     pluginVerification {
         ides {
+            // IDEA itself must be included: it is the IDE whose bundled Kotlin stdlib the plugin
+            // actually runs against, and the only one that caught SequencesKt.sequenceOf(Object).
+            create(IntelliJPlatformType.IntellijIdeaUltimate, "2023.3")
             create(IntelliJPlatformType.PyCharmCommunity, "2023.3")
             create(IntelliJPlatformType.GoLand, "2023.3")
             create(IntelliJPlatformType.WebStorm, "2023.3")

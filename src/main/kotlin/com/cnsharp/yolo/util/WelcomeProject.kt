@@ -10,9 +10,9 @@ import com.intellij.openapi.project.Project
  * earlier `project.isDefault` check never matched and the YOLO panel kept showing on welcome.
  *
  * The platform predicate is `WelcomeScreenProjectProvider.isWelcomeScreenProject(project)`, a static
- * (`@JvmStatic`) method. That class only exists on 2026.x, while this plugin compiles for 2023.3, so
- * the lookup is reflective: on older IDEs, or if the module is not on our classloader, we return
- * false — there is no welcome-screen project concept there.
+ * (`@JvmStatic`) method available since 2025.2 (build 252). This plugin compiles for 2023.3, so the
+ * lookup is reflective: on older IDEs, or if the module is not on our classloader, we return false —
+ * there is no welcome-screen project concept there.
  */
 object WelcomeProject {
     private val LOG = Logger.getInstance(WelcomeProject::class.java)
@@ -21,14 +21,18 @@ object WelcomeProject {
 
     private fun resolve(): java.lang.reflect.Method? {
         val name = "com.intellij.openapi.wm.ex.WelcomeScreenProjectProvider"
-        val loaders = sequenceOf(
-            WelcomeProject::class.java.classLoader,
-            ClassLoader.getSystemClassLoader(),
-        ).filterNotNull().distinct()
+        // Plain Java list, not Kotlin's sequenceOf/filterNotNull/distinct: those stdlib helpers are
+        // compiled against Kotlin 2.3 (sequenceOf(Object)) but the 233 IDE ships an older stdlib
+        // without that overload — plugin verification fails with "Method not found SequencesKt.sequenceOf".
+        val loaders = ArrayList<ClassLoader>(2)
+        WelcomeProject::class.java.classLoader?.let { loaders.add(it) }
+        ClassLoader.getSystemClassLoader()?.let { if (it !in loaders) loaders.add(it) }
         for (loader in loaders) {
-            val method = runCatching {
+            val method = try {
                 Class.forName(name, false, loader).getMethod("isWelcomeScreenProject", Project::class.java)
-            }.getOrNull()
+            } catch (e: Exception) {
+                null
+            }
             if (method != null) {
                 LOG.info("YOLO: welcome-screen predicate resolved via ${loader.javaClass.name}")
                 return method
