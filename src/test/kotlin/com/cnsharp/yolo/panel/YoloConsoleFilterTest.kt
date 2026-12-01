@@ -79,4 +79,23 @@ class YoloConsoleFilterTest {
         }
         assertNull(cold.applyFilter("see DrlBuilder and DrlBuilder#build here", 100))
     }
+
+    @Test
+    fun testFileHeadThenQualifiedTypeLinksOnceInConsolePipeline() {
+        // Sandbox reproduction (java2drools, Reworked Terminal): a `Condition.java` line followed by a
+        // qualified type must yield exactly one span for that name — no mangled reconstruction span and
+        // no competing bare-head prediction (a duplicate first item wins in the console pipeline, which
+        // made the visible link dead).
+        val droolsTypes = YoloProjectTypes.Snapshot(simple = setOf("DroolsRuleGenerator"), files = emptySet())
+        val filter = YoloConsoleFilter(null) { _ -> droolsTypes }
+        filter.applyFilter("  Condition.java", 100)
+        val line = "  com.cnsharp.drools.generators.DroolsRuleGenerator"
+        val start = 1000 - line.length + 2
+        assertEquals(
+            listOf(start to (start + "com.cnsharp.drools.generators.DroolsRuleGenerator".length)),
+            filter.applyFilter(line, 1000)?.resultItems?.map {
+                it.highlightStartOffset to it.highlightEndOffset
+            }.orEmpty()
+        )
+    }
 }

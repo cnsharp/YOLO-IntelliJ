@@ -209,4 +209,26 @@ class ReferenceWrapTest {
             .orEmpty()
         assertTrue("a new reference must not be glued onto the previous line's member", linked.isEmpty())
     }
+
+    // ---- File-name head must not be glued onto the next qualified type (java2drools sandbox) ----
+
+    @Test
+    fun testFileHeadDoesNotGlueOntoNextQualifiedType() {
+        // Sandbox reproduction (java2drools): agent output ended a line with `Condition.java`, then printed
+        // `com.cnsharp.drools.generators.DroolsRuleGenerator`. The old code held `Condition.java` as a type
+        // wrap prefix and stitched it onto the next line, producing a link to the dead, mangled name
+        // `Condition.javacom.cnsharp.drools.generators.DroolsRuleGenerator` (resolved=false in the IDE log).
+        val droolsTypes = YoloProjectTypes.Snapshot(simple = setOf("DroolsRuleGenerator"), files = emptySet())
+        val state = WrapState()
+        var captured: String? = null
+        val filter = TypeLinkFilter(null, { _ -> droolsTypes }, state) { captured = it }
+        filter.apply("  Condition.java")
+        val cont = "  com.cnsharp.drools.generators.DroolsRuleGenerator"
+        val linked = filter.apply(cont)
+            ?.items
+            ?.map { cont.substring(it.startOffset, it.endOffset) }
+            .orEmpty()
+        assertEquals(listOf("com.cnsharp.drools.generators.DroolsRuleGenerator"), linked)
+        assertEquals("com.cnsharp.drools.generators.DroolsRuleGenerator", captured)
+    }
 }

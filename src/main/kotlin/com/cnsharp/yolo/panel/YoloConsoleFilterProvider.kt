@@ -6,7 +6,6 @@ import com.intellij.execution.filters.HyperlinkInfo
 import com.intellij.openapi.project.Project
 import com.jediterm.terminal.model.hyperlinks.HyperlinkFilter
 import com.jediterm.terminal.model.hyperlinks.LinkInfo
-import com.jediterm.terminal.model.hyperlinks.LinkResultItem
 
 /**
  * Brings YOLO's clickable output to IntelliJ console views — which includes the Editor-based
@@ -55,14 +54,15 @@ internal class YoloConsoleFilter(
         val items = mutableListOf<Filter.ResultItem>()
         for (filter in filters) {
             val result = runCatching { filter.apply(line) }.getOrNull() ?: continue
-            for (raw in result.items) {
-                val item = raw as? LinkResultItem ?: continue
+            for (item in result.items) {
                 val start = lineStart + item.startOffset
                 val end = lineStart + item.endOffset
                 if (start < lineStart || end > entireLength || start >= end) continue
                 items += Filter.ResultItem(start, end, NavigateHyperlinkInfo(item.linkInfo))
             }
         }
+        // Keep spans ascending — console/terminal consumers may assume in-order ranges.
+        items.sortBy { it.highlightStartOffset }
         return items.takeIf { it.isNotEmpty() }?.let { Filter.Result(it) }
     }
 }

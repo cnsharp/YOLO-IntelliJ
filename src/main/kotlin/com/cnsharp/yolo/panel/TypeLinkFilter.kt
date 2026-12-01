@@ -53,6 +53,11 @@ class TypeLinkFilter(
         if (prefix.isNotEmpty()) {
             val trimmed = text.trimStart()
             val leading = text.length - trimmed.length
+            // Only stitch when this line does not itself start with a complete known type name. A
+            // self-contained name means the previous line's trailing head was unrelated text (e.g. a
+            // file name like `Condition.java`), and gluing it on would fabricate a mangled qualified
+            // name (`Condition.javacom.foo.Bar`) whose link can never resolve.
+            if (!startsWithCompleteKnownType(trimmed, types)) {
             val combined = prefix + trimmed
             val cm = TYPE_NAME_PATTERN.matcher(combined)
             var g = 0
@@ -84,6 +89,7 @@ class TypeLinkFilter(
                 }
                 items.add(LinkResultItem(tailStart, tailEnd, link))
                 wrapState?.continuationSpan = tailStart until tailEnd
+            }
             }
         }
         // --- End hard-wrap reconstruction ---
@@ -196,10 +202,30 @@ class TypeLinkFilter(
                 if (headName != null && headName.isNotEmpty()) {
                     val lastSeg = lastTypeNameSegment(headName)
                     val endsWithSep = headName.endsWith('.') || headName.endsWith(':')
-                    if (endsWithSep || lastSeg !in types.simple) wrapState?.pendingType = headName
+                    // A head whose last segment is a known file extension (e.g. `Condition.java`) is a
+                    // file reference, not a hard-wrapped type name: never hold it as a type prefix, or
+                    // the next line's own qualified name gets glued onto it into a mangled dead link.
+                    val endsWithFileExt = lastSeg.lowercase() in PROGRAMMING_EXT_SET
+                    if (!endsWithFileExt && (endsWithSep || lastSeg !in types.simple)) {
+                        wrapState?.pendingType = headName
+                    }
                 }
             }
         }
         return if (items.isEmpty()) null else LinkResult(items)
+    }
+}
+
+/** True when [text] (already left-trimmed) begins with a type name whose trailing segment is a known
+ *  project type — i.e. the line is self-contained and must not be stitched onto a pending wrap head. */
+private fun startsWithCompleteKnownType(text: String, types: YoloProjectTypes.Snapshot): Boolean {
+    val m = TYPE_NAME_PATTERN.matcher(text)
+    if (!m.lookingAt()) return false
+    val qualified = m.group("qualified")
+    val simple = m.group("simple")
+    return when {
+        qualified != null -> lastTypeNameSegment(qualified) in types.simple
+        simple != null -> types.containsSimple(simple)
+        else -> false
     }
 }

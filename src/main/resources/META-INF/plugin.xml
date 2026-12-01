@@ -50,6 +50,9 @@
     <resource-bundle>messages.YoloBundle</resource-bundle>
 
     <extensions defaultExtensionNs="com.intellij">
+        <!-- Force-loads YoloProjectTypes at app start so its project-open hook (the terminal type-link
+             snapshot warm-up) is subscribed before the first project opens — see YoloAppLifecycleListener. -->
+        <appLifecycleListener implementation="com.cnsharp.yolo.YoloAppLifecycleListener"/>
         <applicationService serviceImplementation="com.cnsharp.yolo.settings.AgentExtenderSettings"/>
         <!-- displayName is omitted: key points to YoloBundle's plugin.name, so the product name is maintained only in that one place -->
         <applicationConfigurable instance="com.cnsharp.yolo.settings.AgentExtenderConfigurable"

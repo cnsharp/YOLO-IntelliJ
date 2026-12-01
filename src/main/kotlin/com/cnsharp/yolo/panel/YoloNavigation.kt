@@ -3,11 +3,13 @@ package com.cnsharp.yolo.panel
 import com.intellij.navigation.ChooseByNameContributor
 import com.intellij.navigation.GotoClassContributor
 import com.intellij.navigation.NavigationItem
-import com.intellij.openapi.fileEditor.FileDocumentManager
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.psi.PsiElement
 import java.io.File
 
@@ -36,25 +38,50 @@ internal fun lastTypeNameSegment(name: String): String {
     return if (idx < 0) name else name.substring(idx + 1)
 }
 
-/** Open a file in the IDE editor at the given 1-based line/column (converted to 0-based internally). */
+/**
+ * Open a file in the IDE editor at the given 1-based line/column (converted to 0-based internally).
+ *
+ * Callable from any thread: the VFS lookup runs on a pooled thread under a read action and only the
+ * editor opening is posted to the EDT. (Link clicks run on a pooled thread — see [yoloHyperlink].)
+ */
 internal fun openFileAt(project: Project, file: File, line: Int?, column: Int?) {
-    val vFile = LocalFileSystem.getInstance().findFileByIoFile(file) ?: return
-    // OpenFileDescriptor uses 0-based line/column; agent output is 1-based.
-    val descriptor = OpenFileDescriptor(project, vFile, (line ?: 1) - 1, (column ?: 1) - 1)
-    // Avoid FileEditorManager.Companion: compiled against the 263 SDK, Kotlin links that
-    // companion (263-only), which is absent on <=262 and fails binary compatibility.
-    project.getService(FileEditorManager::class.java).openTextEditor(descriptor, true)
+    ApplicationManager.getApplication().executeOnPooledThread {
+        @Suppress("DEPRECATION")
+        val vFile = ReadAction.compute<VirtualFile?, Exception> {
+            LocalFileSystem.getInstance().findFileByIoFile(file)
+        } ?: return@executeOnPooledThread
+        openVFileAt(project, vFile, line, column)
+    }
+}
+
+/** Open a resolved [VirtualFile] at the given 1-based line/column; only the editor opening runs on the EDT. */
+private fun openVFileAt(project: Project, vFile: VirtualFile, line: Int?, column: Int?) {
+    @Suppress("DEPRECATION")
+    val descriptor = ReadAction.compute<OpenFileDescriptor, Exception> {
+        // OpenFileDescriptor uses 0-based line/column; agent output is 1-based.
+        OpenFileDescriptor(project, vFile, (line ?: 1) - 1, (column ?: 1) - 1)
+    }
+    ApplicationManager.getApplication().invokeLater {
+        // Avoid FileEditorManager.Companion: compiled against the 263 SDK, Kotlin links that
+        // companion (263-only), which is absent on <=262 and fails binary compatibility.
+        project.getService(FileEditorManager::class.java).openTextEditor(descriptor, true)
+    }
 }
 
 /**
  * Resolve a (possibly qualified) type name to a navigatable element, searching every language's class
  * contributor. Returns null if no project class matches.
  *
- * Must be called inside a read action. Tolerant of contributors that throw or return empty while their
- * index/backend is still warming up (e.g. Rider's ReSharper-backed C# contributor) — those are simply
- * skipped so the terminal never blocks.
+ * Runs its own read action, so callable from any thread (link clicks resolve on a pooled thread).
+ * Tolerant of contributors that throw or return empty while their index/backend is still warming up
+ * (e.g. Rider's ReSharper-backed C# contributor) — those are simply skipped so the terminal never blocks.
  */
 internal fun resolveType(project: Project, name: String): NavigationItem? {
+    @Suppress("DEPRECATION")
+    return ReadAction.compute<NavigationItem?, Exception> { doResolveType(project, name) }
+}
+
+private fun doResolveType(project: Project, name: String): NavigationItem? {
     val target = normalizeTypeName(name)
     val lastSeg = lastTypeNameSegment(name)
     val qualifiedQuery = isQualifiedName(name)
@@ -84,12 +111,12 @@ internal fun resolveType(project: Project, name: String): NavigationItem? {
 /**
  * Navigate to a resolved [NavigationItem] (opens its editor / declaration).
  *
- * Must be called on the EDT and **outside** a read action — [NavigationItem.navigate] opens editors. The
- * terminal link wrappers run this inside `invokeLater`, so callers resolve under a read action (e.g.
- * [resolveType]) and then invoke this afterwards.
+ * Callable from any thread; the navigation itself is posted to the EDT (required for opening editors).
  */
 internal fun openNavigationItem(item: NavigationItem) {
-    if (item.canNavigate()) item.navigate(true)
+    ApplicationManager.getApplication().invokeLater {
+        if (item.canNavigate()) item.navigate(true)
+    }
 }
 
 /**
@@ -97,15 +124,16 @@ internal fun openNavigationItem(item: NavigationItem) {
  * Used by the `TypeName:line` branch of [TypeLinkFilter] so an agent citation like
  * `DeductPaymentServiceImpl:182` lands on that line rather than the class declaration.
  *
- * Must be called on the EDT and **outside** a read action (resolution runs under a read action inside
- * [resolveType]; the subsequent editor open happens here). No-op when the type doesn't resolve or has no
- * backing file (e.g. a synthetic symbol).
+ * Callable from any thread: resolution runs under a read action, the editor opening is posted to the
+ * EDT by [openVFileAt]. No-op when the type doesn't resolve or has no backing file (e.g. a synthetic
+ * symbol).
  */
 internal fun openTypeAtLine(project: Project, name: String, line: Int, col: Int?) {
     val item = resolveType(project, name) ?: return
     val psi = item as? PsiElement ?: return
-    val vf = psi.containingFile?.virtualFile ?: return
-    openFileAt(project, File(vf.path), line, col)
+    @Suppress("DEPRECATION")
+    val vf = ReadAction.compute<VirtualFile?, Exception> { psi.containingFile?.virtualFile } ?: return
+    openVFileAt(project, vf, line, col)
 }
 
 /**
@@ -121,9 +149,14 @@ internal fun openTypeAtLine(project: Project, name: String, line: Int, col: Int?
  *
  * Returns null if no candidate matches — the caller then navigates to the class declaration instead.
  *
- * Must be called inside a read action.
+ * Runs its own read action, so callable from any thread (link clicks resolve on a pooled thread).
  */
 internal fun resolveMember(project: Project, classItem: NavigationItem, member: String): NavigationItem? {
+    @Suppress("DEPRECATION")
+    return ReadAction.compute<NavigationItem?, Exception> { doResolveMember(project, classItem, member) }
+}
+
+private fun doResolveMember(project: Project, classItem: NavigationItem, member: String): NavigationItem? {
     val psi = classItem as? PsiElement ?: return null
     val classFile = psi.containingFile?.virtualFile
     val classSimple = lastTypeNameSegment(classItem.name ?: "")

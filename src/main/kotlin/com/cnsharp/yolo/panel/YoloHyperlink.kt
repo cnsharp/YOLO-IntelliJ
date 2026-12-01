@@ -1,5 +1,6 @@
 package com.cnsharp.yolo.panel
 
+import com.cnsharp.yolo.Yolo
 import com.cnsharp.yolo.YoloConstants
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.project.Project
@@ -7,18 +8,31 @@ import com.intellij.openapi.wm.ToolWindowManager
 import com.jediterm.terminal.model.hyperlinks.LinkInfo
 
 /**
- * Build a terminal [LinkInfo] whose click runs [navigate] on the EDT (e.g. open a file or PSI
- * declaration) and then auto-hides the YOLO tool window so it no longer obscures the editor.
+ * Build a terminal [LinkInfo] whose click runs [navigate] and then auto-hides the YOLO tool window so it
+ * no longer obscures the editor.
  *
- * Shared by [FileLinkFilter] and [TypeLinkFilter] to avoid duplicating the navigate-and-hide wiring.
+ * [navigate] resolves symbols through PSI/index APIs — running that on the EDT blocks the UI for tens of
+ * milliseconds and trips the platform's slow-operation assertions (logged SEVERE on 2026.3). So the click
+ * runs [navigate] on a pooled thread; the navigation helpers ([openFileAt], [openNavigationItem],
+ * [openTypeAtLine]) post the actual editor opening back to the EDT themselves.
+ *
+ * Shared by all link filters to avoid duplicating the navigate-and-hide wiring.
  */
 internal fun yoloHyperlink(project: Project?, navigate: () -> Unit): LinkInfo =
     LinkInfo(Runnable {
-        ApplicationManager.getApplication().invokeLater {
-            navigate()
-            project?.let { ToolWindowManager.getInstance(it).getToolWindow(YoloConstants.ID)?.hide() }
+        ApplicationManager.getApplication().executeOnPooledThread {
+            try {
+                navigate()
+            } catch (e: Exception) {
+                LOG.warn("${Yolo.NAME}: hyperlink navigation failed", e)
+            }
+            ApplicationManager.getApplication().invokeLater {
+                project?.let { ToolWindowManager.getInstance(it).getToolWindow(YoloConstants.ID)?.hide() }
+            }
         }
     })
+
+private val LOG = com.intellij.openapi.diagnostic.Logger.getInstance("com.cnsharp.yolo.panel.YoloHyperlink")
 
 /**
  * Detects whether [text] is a line of a unified diff's *structural* metadata, so links are suppressed on

@@ -68,6 +68,9 @@ internal val MEMBER_HEAD_PATTERN: Pattern = Pattern.compile("""(?<![.\w/\\])(?<c
 
 // <<< YOLO_LINK_PATTERNS_END <<<
 
+/** The [PROGRAMMING_EXT] allowlist as a lowercase set, for cheap "is this a file extension" checks. */
+internal val PROGRAMMING_EXT_SET: Set<String> = PROGRAMMING_EXT.split('|').toSet()
+
 /**
  * True when the file reference at [fileStart] is the *tail* of a truncated path — i.e. the character(s)
  * immediately before it are a `…` (U+2026) or a `...` run. Agents abbreviate long paths with `…` in the

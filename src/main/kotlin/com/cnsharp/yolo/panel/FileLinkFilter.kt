@@ -37,7 +37,10 @@ import java.io.File
 class FileLinkFilter(
     private val project: Project?,
     private val baseDir: String,
-    private val wrapState: WrapState? = null
+    private val wrapState: WrapState? = null,
+    private val typesProvider: (Project?) -> YoloProjectTypes.Snapshot = { p ->
+        if (p != null) YoloProjectTypes.snapshot(p) else YoloProjectTypes.Snapshot(emptySet(), emptySet())
+    },
 ) : HyperlinkFilter {
 
     override fun apply(text: String): LinkResult? {
@@ -345,17 +348,24 @@ class FileLinkFilter(
             val bh = BARE_HEAD_PATTERN.matcher(text)
             if (bh.find()) {
                 val tok = bh.group(1)
-                // A new bare wrap chain begins: drop any completion left by a previous chain.
-                wrapState?.lastCompletedBare = null
-                wrapState?.pendingBareName = tok
-                val link = yoloHyperlink(project) {
-                    val completed = wrapState?.lastCompletedBare ?: wrapState?.completedBares?.get(tok)
-                    val name = completed?.path ?: tok
-                    val file = resolve(name) ?: return@yoloHyperlink
-                    val p = project ?: return@yoloHyperlink
-                    openFileAt(p, file, completed?.line, completed?.column)
+                // A known project TYPE is not a wrapped file-name head: TypeLinkFilter links this exact
+                // span to the class. Emitting the prediction too would stack a competing dead link on
+                // the same span — in the console pipeline (Reworked Terminal) a duplicate first item can
+                // win, making bare class names at end-of-line unclickable.
+                val isKnownType = runCatching { typesProvider(project).containsSimple(tok) }.getOrDefault(false)
+                if (!isKnownType) {
+                    // A new bare wrap chain begins: drop any completion left by a previous chain.
+                    wrapState?.lastCompletedBare = null
+                    wrapState?.pendingBareName = tok
+                    val link = yoloHyperlink(project) {
+                        val completed = wrapState?.lastCompletedBare ?: wrapState?.completedBares?.get(tok)
+                        val name = completed?.path ?: tok
+                        val file = resolve(name) ?: return@yoloHyperlink
+                        val p = project ?: return@yoloHyperlink
+                        openFileAt(p, file, completed?.line, completed?.column)
+                    }
+                    items.add(LinkResultItem(bh.start(1), bh.end(1), link))
                 }
-                items.add(LinkResultItem(bh.start(1), bh.end(1), link))
             }
         }
         // --- End bare-name head detection ---

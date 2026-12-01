@@ -1,14 +1,22 @@
 package com.cnsharp.yolo.panel
 
+import com.cnsharp.yolo.Yolo
 import com.intellij.navigation.ChooseByNameContributor
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.PathManager
 import com.intellij.openapi.application.ReadAction
+import com.intellij.openapi.diagnostic.Logger
+import com.intellij.openapi.project.DumbService
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectManager
 import com.intellij.openapi.project.ProjectManagerListener
 import com.intellij.openapi.roots.ProjectRootManager
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.psi.util.PsiModificationTracker
+import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -35,6 +43,14 @@ import java.util.concurrent.atomic.AtomicBoolean
  * finishes, the previous (or empty) snapshot is returned so terminal painting is never stalled.
  */
 object YoloProjectTypes {
+
+    private val LOG = Logger.getInstance(YoloProjectTypes::class.java)
+
+    /** Header of the per-project on-disk cache of the simple-name set; bumped when the format changes. */
+    private const val CACHE_HEADER = "YOLO-TYPES-1"
+
+    /** Upper bound on names loaded from the disk cache (defensive; a real project is far below it). */
+    private const val MAX_CACHE_NAMES = 200_000
 
     /** Source-file extensions we treat as project references for the bare file-name fallback. A curated,
      *  code-oriented subset of [PROGRAMMING_EXT] so a non-source file's base name (e.g. `build`, `README`)
@@ -64,42 +80,129 @@ object YoloProjectTypes {
     private class Cache {
         @Volatile var snapshot: Snapshot = Snapshot(emptySet())
         @Volatile var modCount: Long = -1L
+        /** True once the on-disk cache has been consulted (first [snapshot] call, any thread). */
+        val diskChecked = AtomicBoolean(false)
         val refreshScheduled = AtomicBoolean(false)
     }
 
     private val caches = ConcurrentHashMap<Project, Cache>()
 
     init {
-        // Drop a project's cache when it closes so the map does not leak closed projects.
+        // Prime the snapshot as soon as a project opens (once smart mode is reached), long before an
+        // agent could stream its first line. Drop a project's cache when it closes so the map does not
+        // leak closed projects.
         ApplicationManager.getApplication().messageBus.connect()
             .subscribe(ProjectManager.TOPIC, object : ProjectManagerListener {
+                override fun projectOpened(project: Project) {
+                    warm(project)
+                }
+
                 override fun projectClosed(project: Project) {
                     caches.remove(project)
                 }
             })
+        // This object initializes lazily on first use, which may be after projects have already opened.
+        warmOpenProjects()
+    }
+
+    /** Warms every currently-open project. Called at app start ([com.cnsharp.yolo.YoloAppLifecycleListener])
+     *  and from the initializer, so the snapshot is built at project open — not at agent launch. */
+    fun warmOpenProjects() {
+        ProjectManager.getInstance().openProjects.forEach { warm(it) }
+    }
+
+    /**
+     * Warms the snapshot for [project] — at project open and again at agent launch. The line filters
+     * evaluate each output line exactly once (JediTerm at line-write time, the Reworked Terminal
+     * through the console filter pipeline), so a line that arrives before the first build finishes can
+     * never get type/member links — e.g. a resumed agent (`codebuddy -r`) replaying history containing
+     * bare class names right after launch. Deferred off the EDT and past dumb mode: index queries while
+     * indexing is incomplete would return partial results.
+     */
+    fun warm(project: Project) {
+        ApplicationManager.getApplication().invokeLater {
+            if (project.isDisposed) return@invokeLater
+            DumbService.getInstance(project).runWhenSmart {
+                ApplicationManager.getApplication().executeOnPooledThread {
+                    if (!project.isDisposed) runCatching { snapshot(project) }
+                }
+            }
+        }
     }
 
     /**
      * Returns the most recent project-type snapshot, non-blocking. The first call (and any call after the
      * PSI/index changes) schedules a background refresh; until it completes, the previous — or, before the
      * first build, empty — snapshot is returned. Safe to call from the terminal emulator thread.
+     *
+     * The very first call also consults a per-project on-disk cache (a synchronous small-file read), so
+     * links work on the first output line even when the in-memory build has not finished yet — the case
+     * that matters for agents that replay a conversation immediately after launch.
      */
     fun snapshot(project: Project): Snapshot {
         val cache = caches.computeIfAbsent(project) { Cache() }
+        if (cache.diskChecked.compareAndSet(false, true)) {
+            val loaded = runCatching { loadCache(project) }.getOrNull()
+            if (!loaded.isNullOrEmpty() && cache.snapshot.simple.isEmpty()) {
+                cache.snapshot = Snapshot(loaded)
+            }
+        }
         val modCount = PsiModificationTracker.getInstance(project).modificationCount
         if (cache.modCount != modCount && cache.refreshScheduled.compareAndSet(false, true)) {
             ApplicationManager.getApplication().executeOnPooledThread {
                 try {
+                    // Skip while indexing or shutting down: contributors return partial/empty data then,
+                    // and a degenerate build must never blank a good snapshot. modCount stays stale, so
+                    // the next call retries.
+                    if (project.isDisposed || DumbService.isDumb(project)) return@executeOnPooledThread
                     @Suppress("DEPRECATION")
                     val built = ReadAction.compute<Snapshot, Exception> { build(project) }
+                    if (built.simple.isEmpty() && cache.snapshot.simple.isNotEmpty()) {
+                        return@executeOnPooledThread
+                    }
                     cache.snapshot = built
                     cache.modCount = modCount
+                    runCatching { saveCache(project, built) }
+                } catch (e: Exception) {
+                    LOG.warn("${Yolo.NAME}: type snapshot build failed", e)
                 } finally {
                     cache.refreshScheduled.set(false)
                 }
             }
         }
         return cache.snapshot
+    }
+
+    /** Per-project on-disk cache location; keyed by the project path so projects do not collide. */
+    private fun cacheFile(project: Project): File? {
+        val basePath = project.basePath ?: return null
+        val digest = MessageDigest.getInstance("MD5").digest(basePath.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        return File(File(PathManager.getSystemPath(), "yolo-type-cache"), "$digest.txt")
+    }
+
+    /** Simple names only: the file map needs live [VirtualFile]s and is rebuilt with the background build. */
+    private fun loadCache(project: Project): Set<String>? {
+        val file = cacheFile(project) ?: return null
+        if (!file.isFile) return null
+        val lines = runCatching { file.readLines() }.getOrNull() ?: return null
+        if (lines.firstOrNull() != CACHE_HEADER) return null
+        return lines.asSequence().drop(1)
+            .filter { it.isNotBlank() }
+            .take(MAX_CACHE_NAMES)
+            .toSet()
+    }
+
+    private fun saveCache(project: Project, snapshot: Snapshot) {
+        val file = cacheFile(project) ?: return
+        file.parentFile?.mkdirs()
+        val tmp = File(file.parentFile, "${file.name}.tmp")
+        tmp.writeText((sequenceOf(CACHE_HEADER) + snapshot.simple.asSequence()).joinToString("\n"))
+        runCatching {
+            Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        }.onFailure {
+            Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }
     }
 
     private fun build(project: Project): Snapshot {
