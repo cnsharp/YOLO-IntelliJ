@@ -5,9 +5,6 @@
 它的独特之处:**智能体打印的一切都变得可点击** —— 文件路径、堆栈跟踪、类型名和 URL 统统变成导航链接,
 让你能从智能体的输出直接跳转到对应代码。
 
-它完全基于 **IntelliJ 公开 API** 构建,因此能通过 JetBrains 官方市场审核,可以像普通插件一样发布。
-它**没有**接入或依赖 IDEA 内置的 Terminal。
-
 ---
 
 ## 功能特性
@@ -66,8 +63,6 @@ Cline 为 `--taskId` —— 于是智能体会继续上一次的会话,而不是
 - **Ctrl+C 不再被 IDEA 的复制快捷键劫持。** 终端获得焦点时,Ctrl+C 会直接穿透到嵌入式终端,
   而不是弹出 IDEA 的"快捷键冲突"对话框。它是否会中断正在运行的智能体,取决于智能体自身的 TUI。
 
-> 这完全基于**公开 API**:JediTerm 和 PTY4J 是随 IntelliJ 平台一同发布的第三方库(并非
-> `@ApiStatus.Internal` / `@Experimental` 的 Terminal API),因此插件在 JetBrains 市场仍可发布。
 > IDE 自带的 `ConsoleView` 是只读输出(没有交互式输入),所以一个真实的智能体只能靠嵌入真正的终端
 > 才能活在面板里 —— 而这正是本插件所做的。
 
@@ -136,46 +131,6 @@ localIdeaPath=/Applications/IntelliJ IDEA.app
 
 **从磁盘安装** —— 构建或下载 `yolo-<version>.zip`(见[构建](#构建)),然后
 `Settings | Plugins | ⚙ | Install Plugin from Disk…` 并选择该 zip。按提示重启。
-
----
-
-## 实验版(`exp` 分支)
-
-`exp` 分支是本插件的一个**备选的、实验性的构建**,采用了不同的架构。它不像本 `main` 主线那样提供独立的 YOLO 面板,
-而是**直接扩展 IDEA 内置 Terminal 的 "AI Agents" 下拉菜单** —— 把你的 CLI 工具追加进那个菜单,
-并在 Terminal 工具栏上加一个"跳过权限"(YOLO)开关。
-
-它之所以"实验性",是因为它接入了**内部** Terminal 扩展点
-(`terminalAgentProvider`、`shellExecOptionsCustomizer`、`toolWindowInitializer`,来自
-`org.jetbrains.plugins.terminal`),这些扩展点目前仍是 `@ApiStatus.Internal`,没有公开的替代方案。
-
-### 与主线的取舍对比
-
-| | 主线(`main`) | 实验版(`exp`) |
-|---|---|---|
-| 集成方式 | 独立的 YOLO 面板 + 嵌入式终端 | IDEA Terminal 的 AI Agents 下拉菜单 |
-| 智能体输出可点击 | 是 —— 文件 / 堆栈 / 类型 / URL 链接 | 否(不含链接过滤器) |
-| 所用 API | 仅公开 IntelliJ API | 内部 Terminal API |
-| 市场发布 | 已发布 | **未发布**(无法通过审核) |
-| 最低 IDE 版本 | 2023.3(`233`) | 2026.1(`261`) |
-| IDE 家族 | 所有 IntelliJ 平台 IDE | IntelliJ IDEA |
-
-### 如何获取
-
-因为它依赖内部 API,JetBrains 市场审核会拒绝实验版,因此它改由仓库的 **Releases** 页面分发:
-
-1. 切到 `exp` 分支并构建:
-   ```bash
-   git checkout exp
-   ./gradlew buildPlugin
-   # → build/distributions/yolo-<version>.zip
-   ```
-2. 从仓库的 **Releases** 页面下载该 zip,或使用你刚构建出来的那个。
-3. 通过 `Settings | Plugins | ⚙ | Install Plugin from Disk…` 安装并重启。
-
-> 需要 **IntelliJ IDEA 2026.1 或更高版本**(`since-build 261`),且需启用自带的 **Terminal** 插件
-
-该分支是出于实验目的的衍生版本;已发布、受支持的主线始终是 `main`。
 
 ---
 

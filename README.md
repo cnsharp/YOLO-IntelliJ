@@ -5,9 +5,6 @@ that lists your AI CLI tools and launches any of them in a **real, interactive t
 click. What makes it different: **everything the agent prints becomes clickable** — file paths, stack traces, type names,
 and URLs all turn into navigation links — so you can jump from the agent's output straight to the code.
 
-It is built entirely on **public IntelliJ APIs**, so it passes JetBrains Marketplace verification and can be published
-like any normal plugin. It does **not** hook into or depend on IDEA's built-in Terminal.
-
 
 ---
 
@@ -73,9 +70,7 @@ closing the last tab returns the panel to its empty placeholder.
   embedded terminal instead of popping IDEA's "Shortcuts conflicts" dialog. Whether it interrupts the running agent
   depends on the agent's own TUI.
 
-> This is built entirely on **public APIs**: JediTerm and PTY4J are third-party libraries shipped with the IntelliJ
-> Platform (not `@ApiStatus.Internal` / `@Experimental` Terminal APIs), so the plugin stays publishable on the
-> JetBrains Marketplace. The IDE's own `ConsoleView` is output-only (no interactive input), so a real agent can only
+> The IDE's own `ConsoleView` is output-only (no interactive input), so a real agent can only
 > live in the panel by embedding a true terminal — which is exactly what this does.
 
 ### Clickable terminal output
@@ -146,48 +141,6 @@ or from website: [https://plugins.jetbrains.com/plugin/33442-yolo-ai-agents-exte
 
 **From disk** — build or download the `yolo-<version>.zip` (see [Build](#build)), then
 `Settings | Plugins | ⚙ | Install Plugin from Disk…` and pick the zip. Restart when prompted.
-
----
-
-## Experimental edition (`exp` branch)
-
-The `exp` branch is an **alternative, experimental build** of this plugin with a different architecture.
-Rather than the standalone YOLO panel (this `main` line), it **extends IDEA's built-in Terminal
-"AI Agents" dropdown** directly — appending your own CLI tools to that menu and adding a "Skip
-permissions" (YOLO) toggle to the Terminal toolbar.
-
-It is "experimental" because it hooks **internal** Terminal extension points
-(`terminalAgentProvider`, `shellExecOptionsCustomizer`, `toolWindowInitializer` from
-`org.jetbrains.plugins.terminal`), which are still `@ApiStatus.Internal` and have no public alternative.
-
-### Trade-offs vs. the main edition
-
-| | Main (`main`) | Experimental (`exp`) |
-|---|---|---|
-| Integration | Standalone YOLO panel + embedded terminal | IDEA Terminal's AI Agents dropdown |
-| Clickable agent output | Yes — file / stack-trace / type / URL links | No (the link filters are not included) |
-| APIs used | Public IntelliJ APIs only | Internal Terminal APIs |
-| Marketplace | Published | **Not published** (fails verification) |
-| Min. IDE version | 2023.3 (`233`) | 2026.1 (`261`) |
-| IDE family | All IntelliJ-platform IDEs | IntelliJ IDEA |
-
-### How to get it
-
-Because it depends on internal APIs, the experimental edition is **rejected by JetBrains Marketplace
-verification**, so it is distributed from the repository's **Releases** page instead:
-
-1. Check out the `exp` branch and build it:
-   ```bash
-   git checkout exp
-   ./gradlew buildPlugin
-   # → build/distributions/yolo-<version>.zip
-   ```
-2. Download the zip from the repo's **Releases** page, or use the one you just built.
-3. Install via `Settings | Plugins | ⚙ | Install Plugin from Disk…` and restart.
-
-> Requires **IntelliJ IDEA 2026.1 or later** (`since-build 261`) with the bundled **Terminal** plugin
-
-This branch is a divergence for experimentation; the published, supported line remains `main`.
 
 ---
 
