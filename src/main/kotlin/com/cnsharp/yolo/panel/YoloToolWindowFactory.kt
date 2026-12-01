@@ -20,6 +20,7 @@ import com.intellij.openapi.actionSystem.DefaultActionGroup
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.project.DumbService
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.ui.ComboBox
 import com.intellij.openapi.ui.DoNotAskOption
@@ -649,6 +650,17 @@ private class YoloPanel(
         else arrayOf("zsh", "-lic", shellCmd)
 
         LOG.info("${Yolo.NAME}: starting agent=${row.displayName}, command=$shellCmd")
+
+        // Warm the project-type cache before the agent streams output. Both engines evaluate each
+        // output line exactly once — JediTerm at line-write time, the Reworked Terminal through the
+        // console filter pipeline — so lines printed while the type snapshot is still building get
+        // no type/member links, ever. Warming here (off the EDT) means the snapshot is ready by the
+        // time the first output arrives.
+        if (!DumbService.isDumb(project)) {
+            ApplicationManager.getApplication().executeOnPooledThread {
+                runCatching { YoloProjectTypes.snapshot(project) }
+            }
+        }
 
         // The panel only assembles the launch request; the factory picks the terminal engine
         // (libghostty on 263+, the in-panel JediTerm widget otherwise) and owns the fallback.

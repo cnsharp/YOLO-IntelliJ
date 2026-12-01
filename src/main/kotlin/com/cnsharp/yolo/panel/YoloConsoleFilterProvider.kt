@@ -4,6 +4,7 @@ import com.intellij.execution.filters.ConsoleFilterProvider
 import com.intellij.execution.filters.Filter
 import com.intellij.execution.filters.HyperlinkInfo
 import com.intellij.openapi.project.Project
+import com.jediterm.terminal.model.hyperlinks.HyperlinkFilter
 import com.jediterm.terminal.model.hyperlinks.LinkInfo
 import com.jediterm.terminal.model.hyperlinks.LinkResultItem
 
@@ -25,14 +26,25 @@ class YoloConsoleFilterProvider : ConsoleFilterProvider {
         arrayOf(YoloConsoleFilter(project))
 }
 
-private class YoloConsoleFilter(project: Project) : Filter {
+/**
+ * Adapts the JediTerm hyperlink filters to the platform console `Filter` API.
+ *
+ * [project] and [typesProvider] are nullable/injectable only for offline tests (the underlying
+ * filters accept a null project); the extension point always passes the real project.
+ */
+internal class YoloConsoleFilter(
+    project: Project?,
+    typesProvider: (Project?) -> YoloProjectTypes.Snapshot = { p ->
+        if (p != null) YoloProjectTypes.snapshot(p) else YoloProjectTypes.Snapshot(emptySet(), emptySet())
+    },
+) : Filter {
 
-    private val dir = project.basePath ?: System.getProperty("user.home")
+    private val dir = project?.basePath ?: System.getProperty("user.home")
     private val wrapState = WrapState()
-    private val filters = listOf(
+    private val filters: List<HyperlinkFilter> = listOf(
         FileLinkFilter(project, dir, wrapState),
-        MemberLinkFilter(project, wrapState),
-        TypeLinkFilter(project, wrapState = wrapState),
+        MemberLinkFilter(project, wrapState, typesProvider),
+        TypeLinkFilter(project, typesProvider, wrapState),
         StackTraceLinkFilter(project, dir, wrapState),
         UrlLinkFilter()
     )
