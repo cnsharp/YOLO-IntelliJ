@@ -84,8 +84,13 @@ internal class LibGhosttyTerminalLauncher(
             builder.call(builderClass, "shouldAddToToolWindow", false)
             builder.call(builderClass, "requestFocus", false)
             builder.call(builderClass, "restoreOnProjectReopen", false)
-            // Default is true, which would leave the agent unstarted until some tool window is shown.
-            builder.call(builderClass, "deferSessionStartUntilUiShown", false)
+            // Defer the PTY start until the view is shown AND laid out inside our panel. IDEA then
+            // starts the session with the view's real grid geometry as its initial size
+            // (awaitLaidOutGridGeometry -> initialGridGeometry). Starting eagerly here races with
+            // embedding: the PTY opens at the default 80x20, the agent TUI paints its first frame
+            // at that width, and its box-drawing stays mangled until a later resize fixes it.
+            // Our panel is already showing when Launch is clicked, so the deferred start still fires.
+            builder.call(builderClass, "deferSessionStartUntilUiShown", true)
             val tab = builder.call(builderClass, "createTab")!!
 
             val view = tab.call(tabClass!!, "getView")!!
